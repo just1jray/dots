@@ -945,6 +945,17 @@ test_full_profile_includes_remote() {
     assert_contains "--tailscale-hostname rose-rex" "$REX_DROPIN" "full should write the Tailscale drop-in"
 }
 
+test_remote_profile_on_its_own() {
+    new_case rex-remote-only
+    fake_rex_linux missing
+
+    run_setup --profile remote --skip-plugins
+
+    assert_eq "0" "$SETUP_STATUS" "remote alone links nothing and should still succeed"
+    assert_contains "--tailscale-hostname rose-rex" "$REX_DROPIN" "remote alone should write the drop-in"
+    [ ! -e "$HOME/.zshrc" ] || fail "remote alone must not link minimal's config"
+}
+
 test_rex_tailscale_replaces_a_hand_written_dropin() {
     new_case rex-hand-dropin
     fake_minimal_commands
@@ -997,6 +1008,7 @@ tests=(
     test_rex_opt_out
     test_rex_is_not_in_minimal
     test_full_profile_includes_remote
+    test_remote_profile_on_its_own
     test_rex_tailscale_replaces_a_hand_written_dropin
     test_rex_tailscale_options
     test_font_counter_survives_set_e

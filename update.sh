@@ -474,7 +474,7 @@ relink_configs() {
         log_info "No config files to link for this profile."
     fi
 
-    for pair in "${LINK_PAIRS[@]}"; do
+    for pair in ${LINK_PAIRS[@]+"${LINK_PAIRS[@]}"}; do
         IFS='|' read -r source_path target_path rel <<<"$pair"
         if [ "$claude_home_ready" = false ]; then
             case "$target_path" in
@@ -486,7 +486,7 @@ relink_configs() {
         fi
     done
 
-    for managed in "${MANAGED_LINKS[@]}"; do
+    for managed in ${MANAGED_LINKS[@]+"${MANAGED_LINKS[@]}"}; do
         IFS='|' read -r rel target_path <<<"$managed"
         if ! prune_stale_link "$rel" "$target_path"; then
             RELINK_FAILURES=$((RELINK_FAILURES + 1))
