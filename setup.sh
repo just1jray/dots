@@ -52,14 +52,13 @@ print_usage() {
     echo "Profiles:"
     echo "  minimal   Shell essentials: zsh, starship, git, ghostty (default)"
     echo "  ai        AI tools: Claude Code config, agent skills, Cursor CLI"
-    echo "  full      Everything: minimal and ai, plus vim, tmux, Neovim, opencode,"
-    echo "            btop, and a Nerd Font. Does not include remote."
-    echo "  remote    Remote access: the Rex server and its own Tailscale device."
-    echo "            Opt-in only, because it puts this machine on the tailnet."
+    echo "  full      Everything: minimal, ai, and remote, plus vim, tmux, Neovim,"
+    echo "            opencode, btop, and a Nerd Font"
+    echo "  remote    Remote access: the Rex server and its own Tailscale device"
     echo
     echo "Profiles are composable. Combine them with multiple --profile flags:"
     echo "  $0 --profile minimal --profile ai"
-    echo "  $0 --profile full --profile remote"
+    echo "  $0 --profile minimal --profile remote"
     echo
     echo "Profile packages (separate from the Brewfile). Commands already on PATH are skipped:"
     echo "  minimal   zsh, git, starship, fzf, zoxide, and eza"
@@ -71,7 +70,7 @@ print_usage() {
     echo "  --brew    On Linux, install those packages with Linuxbrew instead of apt"
     echo "pyenv, nvm, Bun, Claude, and Ghostty are never installed as requirements."
     echo
-    echo "Rex (remote profile):"
+    echo "Rex (remote and full profiles):"
     echo "  Linux     rex from Superlogical's signed apt repo (stable, else preview),"
     echo "            then the user rex.socket and loginctl linger. amd64/arm64 only."
     echo "            A user drop-in for rex.service adds built-in Tailscale as"
@@ -161,15 +160,11 @@ if [ ${#PROFILES[@]} -eq 0 ]; then
     PROFILES=("minimal")
 fi
 
-# Check if a profile is active. full implies every profile except remote,
-# which changes what the machine exposes on the network and must be asked for.
+# Check if a profile is active
 profile_active() {
     local target="$1"
     for p in "${PROFILES[@]}"; do
-        if [[ "$p" == "$target" ]]; then
-            return 0
-        fi
-        if [[ "$p" == "full" && "$target" != "remote" ]]; then
+        if [[ "$p" == "full" || "$p" == "$target" ]]; then
             return 0
         fi
     done

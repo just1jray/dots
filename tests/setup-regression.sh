@@ -922,18 +922,27 @@ test_rex_opt_out() {
     assert_not_contains "curl" "$TOOL_LOG" "opting out should skip Rex entirely"
 }
 
-test_rex_is_not_in_minimal_or_full() {
-    new_case rex-not-default
+test_rex_is_not_in_minimal() {
+    new_case rex-not-minimal
     fake_minimal_commands
     fake_rex_linux missing
 
     run_setup --profile minimal --skip-plugins
+
     assert_eq "0" "$SETUP_STATUS" "minimal should succeed"
     assert_not_contains "superlogical" "$TOOL_LOG" "minimal must not touch Rex"
+    [ ! -e "$REX_DROPIN" ] || fail "no Tailscale drop-in without the remote profile"
+}
+
+test_full_profile_includes_remote() {
+    new_case rex-full
+    fake_minimal_commands
+    fake_rex_linux missing
 
     run_setup --profile full --skip-plugins
-    assert_not_contains "superlogical" "$TOOL_LOG" "full must not imply remote"
-    [ ! -e "$REX_DROPIN" ] || fail "no Tailscale drop-in without the remote profile"
+
+    assert_contains "pkgs.superlogical.com/rex" "$TOOL_LOG" "full should install Rex"
+    assert_contains "--tailscale-hostname rose-rex" "$REX_DROPIN" "full should write the Tailscale drop-in"
 }
 
 test_rex_tailscale_replaces_a_hand_written_dropin() {
@@ -986,7 +995,8 @@ tests=(
     test_rex_rejects_wrong_signing_key
     test_rex_mac_without_app_is_a_manual_step
     test_rex_opt_out
-    test_rex_is_not_in_minimal_or_full
+    test_rex_is_not_in_minimal
+    test_full_profile_includes_remote
     test_rex_tailscale_replaces_a_hand_written_dropin
     test_rex_tailscale_options
     test_font_counter_survives_set_e
