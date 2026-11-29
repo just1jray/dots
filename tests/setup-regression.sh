@@ -119,7 +119,7 @@ fake_agent_skills() {
         >"$AGENT_SKILLS_DIR/scripts/install.sh"
 }
 
-# A Debian host named rose for the Rex step: arm64, sudo that works, apt that
+# A Debian host named host for the Rex step: arm64, sudo that works, apt that
 # installs rex from Rex's repository, and a systemd user manager. $1 is the
 # stable suite's state: "missing" (404, as today) or "present".
 fake_rex_linux() {
@@ -135,7 +135,7 @@ fake_rex_linux() {
     printf '%s\n' '[Service]' 'Type=notify' '#   ExecStart=/usr/bin/rex server run --block-dir x' \
         'ExecStart=/usr/bin/rex server run --log-format text --max-sessions 9' \
         >"$REX_USER_UNIT"
-    write_fake uname 'case "${1:-}" in -n) echo rose.lan ;; *) echo Linux ;; esac'
+    write_fake uname 'case "${1:-}" in -n) echo host.lan ;; *) echo Linux ;; esac'
     write_fake id \
         'case "${1:-}" in -u) echo 1000 ;; -un) echo jray ;; *) echo 1000 ;; esac'
     write_fake sudo 'printf "sudo %s\n" "$*" >>"$TOOL_LOG"' '[ "$1" = -n ] && shift' '"$@"'
@@ -836,7 +836,7 @@ test_rex_linux_falls_back_to_preview_and_persists() {
     assert_contains "systemctl --user enable --now rex.socket" "$TOOL_LOG" \
         "the user socket should be enabled"
     assert_contains "loginctl enable-linger jray" "$TOOL_LOG" "linger should be turned on"
-    assert_contains "ExecStart=/usr/bin/rex server run --log-format text --max-sessions 9 --tailscale --tailscale-hostname rose-rex" \
+    assert_contains "ExecStart=/usr/bin/rex server run --log-format text --max-sessions 9 --tailscale --tailscale-hostname host-rex" \
         "$REX_DROPIN" "the drop-in should add built-in Tailscale named after the short hostname"
     assert_contains "ExecStart=" "$REX_DROPIN" "the drop-in should clear the packaged ExecStart"
     assert_not_contains "allow-tailnet-members" "$REX_DROPIN" "only the owner may connect by default"
@@ -865,7 +865,7 @@ test_rex_rerun_changes_nothing() {
     assert_not_contains "enable-linger" "$TOOL_LOG" "linger already on is left alone"
     assert_not_contains "Wrote " "$OUTPUT" "unchanged repo files are not rewritten"
     assert_not_contains "daemon-reload" "$TOOL_LOG" "an unchanged drop-in needs no reload"
-    assert_contains "Tailscale drop-in already up to date (rose-rex)" "$OUTPUT" \
+    assert_contains "Tailscale drop-in already up to date (host-rex)" "$OUTPUT" \
         "the rerun should report the drop-in as current"
     local old
     for old in "$REX_DROPIN".old_*; do
@@ -915,7 +915,7 @@ test_rex_rejects_wrong_signing_key() {
 test_rex_mac_without_app_is_a_manual_step() {
     new_case rex-mac
     fake_minimal_commands
-    write_fake uname 'case "${1:-}" in -n) echo ghost.local ;; *) echo Darwin ;; esac'
+    write_fake uname 'case "${1:-}" in -n) echo host2.local ;; *) echo Darwin ;; esac'
 
     run_setup --profile minimal --profile remote --skip-plugins
 
@@ -924,7 +924,7 @@ test_rex_mac_without_app_is_a_manual_step() {
         assert_contains "Rex for Mac is not installed" "$OUTPUT" "the manual step should be printed"
     fi
     assert_contains "Settings > Server > Tailscale" "$OUTPUT" "the Mac Tailscale step should be printed"
-    assert_contains "Preferred Hostname to ghost-rex" "$OUTPUT" "the Mac device name should match ghost-rex"
+    assert_contains "Preferred Hostname to host2-rex" "$OUTPUT" "the Mac device name should match host2-rex"
     [ ! -e "$HOME/.config/systemd" ] || fail "macOS must not get a systemd drop-in"
 }
 
@@ -959,7 +959,7 @@ test_full_profile_includes_remote() {
     run_setup --profile full --skip-plugins
 
     assert_contains "pkgs.superlogical.com/rex" "$TOOL_LOG" "full should install Rex"
-    assert_contains "--tailscale-hostname rose-rex" "$REX_DROPIN" "full should write the Tailscale drop-in"
+    assert_contains "--tailscale-hostname host-rex" "$REX_DROPIN" "full should write the Tailscale drop-in"
 }
 
 test_remote_profile_on_its_own() {
@@ -969,7 +969,7 @@ test_remote_profile_on_its_own() {
     run_setup --profile remote --skip-plugins
 
     assert_eq "0" "$SETUP_STATUS" "remote alone links nothing and should still succeed"
-    assert_contains "--tailscale-hostname rose-rex" "$REX_DROPIN" "remote alone should write the drop-in"
+    assert_contains "--tailscale-hostname host-rex" "$REX_DROPIN" "remote alone should write the drop-in"
     [ ! -e "$HOME/.zshrc" ] || fail "remote alone must not link minimal's config"
 }
 
@@ -983,7 +983,7 @@ test_rex_tailscale_replaces_a_hand_written_dropin() {
     run_setup --profile minimal --profile remote --skip-plugins
 
     assert_eq "0" "$SETUP_STATUS" "replacing a hand-written drop-in should succeed"
-    assert_contains "--tailscale-hostname rose-rex" "$REX_DROPIN" "the drop-in should be the managed one"
+    assert_contains "--tailscale-hostname host-rex" "$REX_DROPIN" "the drop-in should be the managed one"
     ls "$(dirname "$REX_DROPIN")"/tailscale.conf.old_* >/dev/null 2>&1 \
         || fail "the hand-written drop-in should be backed up"
 }
@@ -992,10 +992,10 @@ test_rex_tailscale_options() {
     new_case rex-ts-members
     fake_minimal_commands
     fake_rex_linux missing
-    DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS=1 DOTS_REX_TAILSCALE_HOSTNAME=Poke-Rex \
+    DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS=1 DOTS_REX_TAILSCALE_HOSTNAME=Host-Rex \
         run_setup --profile minimal --profile remote --skip-plugins
     assert_eq "0" "$SETUP_STATUS" "the opt-in flags should succeed"
-    assert_contains "--tailscale --tailscale-hostname poke-rex --tailscale-allow-tailnet-members" \
+    assert_contains "--tailscale --tailscale-hostname host-rex --tailscale-allow-tailnet-members" \
         "$REX_DROPIN" "the override and tailnet-members opt-in should be applied"
 
     new_case rex-ts-off
@@ -1049,7 +1049,7 @@ test_rex_finds_user_manager_through_run_user() {
     run_setup --profile minimal --profile remote --skip-plugins
 
     assert_eq "0" "$SETUP_STATUS" "the manager should be found through /run/user/<uid>/bus"
-    assert_contains "--tailscale-hostname rose-rex" "$REX_DROPIN" "the drop-in should be written"
+    assert_contains "--tailscale-hostname host-rex" "$REX_DROPIN" "the drop-in should be written"
 }
 
 test_rex_service_run_directly_is_set_up() {
@@ -1072,7 +1072,7 @@ test_rex_service_run_directly_is_set_up() {
 
     assert_eq "0" "$SETUP_STATUS" "a directly enabled rex.service is already set up"
     assert_not_contains "enable --now rex.socket" "$TOOL_LOG" "the socket must not be forced on"
-    assert_contains "--tailscale-hostname rose-rex" "$REX_DROPIN" "Tailscale should still be configured"
+    assert_contains "--tailscale-hostname host-rex" "$REX_DROPIN" "Tailscale should still be configured"
     assert_contains "override.conf also sets ExecStart" "$OUTPUT" "a competing ExecStart should be warned about"
 }
 
@@ -1137,7 +1137,7 @@ test_rex_dry_run_with_remote_changes_nothing() {
     run_setup --dry-run --profile remote
 
     assert_eq "0" "$SETUP_STATUS" "the dry run should succeed"
-    assert_contains "Would write $REX_DROPIN to add Rex's built-in Tailscale (rose-rex)" "$OUTPUT" \
+    assert_contains "Would write $REX_DROPIN to add Rex's built-in Tailscale (host-rex)" "$OUTPUT" \
         "the dry run should name the drop-in and device"
     [ ! -e "$REX_DROPIN" ] || fail "a dry run must not write the drop-in"
     [ ! -e "$REX_APT_ETC" ] || fail "a dry run must not write apt files"

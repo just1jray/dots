@@ -86,7 +86,7 @@ make_legacy_checkout() {
     : >"$root/vim/vimrc"
 }
 
-# A Linux (arm64) host named rose with Rex installed and a running user
+# A Linux (arm64) host named host with Rex installed and a running user
 # rex.service. systemctl, apt, and rex calls are logged to $TOOL_LOG.
 fake_rex_host() {
     unset DOTS_SKIP_REX XDG_CONFIG_HOME DOTS_REX_TAILSCALE DOTS_REX_TAILSCALE_HOSTNAME \
@@ -103,7 +103,7 @@ fake_rex_host() {
     printf '%s\n' '#!/bin/bash' 'echo arm64' >"$FAKE_BIN/dpkg"
     printf '%s\n' '#!/bin/bash' 'printf "rex %s\n" "$*" >>"$TOOL_LOG"' >"$FAKE_BIN/rex"
     chmod +x "$FAKE_BIN/dpkg" "$FAKE_BIN/rex"
-    printf '%s\n' '#!/bin/bash' 'case "${1:-}" in -n) echo rose.lan ;; *) echo Linux ;; esac' \
+    printf '%s\n' '#!/bin/bash' 'case "${1:-}" in -n) echo host.lan ;; *) echo Linux ;; esac' \
         >"$FAKE_BIN/uname"
     printf '%s\n' '#!/bin/bash' 'case "${1:-}" in -un) echo jray ;; *) echo 1000 ;; esac' >"$FAKE_BIN/id"
     printf '%s\n' '#!/bin/bash' 'printf "systemctl %s\n" "$*" >>"$TOOL_LOG"' 'exit 0' >"$FAKE_BIN/systemctl"
@@ -631,7 +631,7 @@ test_remote_leaves_foreign_dropin_alone() {
 test_remote_probe_skips_stopped_server() {
     new_case remote-probe
     fake_rex_host
-    write_dots_dropin "--tailscale-hostname rose-rex"
+    write_dots_dropin "--tailscale-hostname host-rex"
     printf '%s\n' '#!/bin/bash' 'printf "systemctl %s\n" "$*" >>"$TOOL_LOG"' \
         'case "$*" in *is-active*) exit 3 ;; esac' >"$FAKE_BIN/systemctl"
 
@@ -645,7 +645,7 @@ test_remote_probe_skips_stopped_server() {
 test_remote_dry_run_changes_nothing() {
     new_case remote-dry-run
     fake_rex_host
-    write_dots_dropin "--tailscale-hostname rose-rex"
+    write_dots_dropin "--tailscale-hostname host-rex"
     cp "$REX_DROPIN" "$CASE_ROOT/before"
 
     run_update --dry-run --profile remote
@@ -659,7 +659,7 @@ test_remote_dry_run_changes_nothing() {
 test_remote_without_user_manager_is_a_failure() {
     new_case remote-no-manager
     fake_rex_host
-    write_dots_dropin "--tailscale-hostname rose-rex"
+    write_dots_dropin "--tailscale-hostname host-rex"
     unset XDG_RUNTIME_DIR
     printf '%s\n' '#!/bin/bash' 'case "$*" in *show-environment*) exit 1 ;; esac' >"$FAKE_BIN/systemctl"
 
@@ -694,18 +694,18 @@ test_remote_without_rex_is_only_a_hint() {
 test_full_update_includes_remote() {
     new_case remote-full
     fake_rex_host
-    write_dots_dropin "--tailscale-hostname rose-rex"
+    write_dots_dropin "--tailscale-hostname host-rex"
 
     run_update --profile full
 
-    assert_contains "--max-sessions 9 --tailscale --tailscale-hostname rose-rex" "$REX_DROPIN" \
+    assert_contains "--max-sessions 9 --tailscale --tailscale-hostname host-rex" "$REX_DROPIN" \
         "full should re-sync the drop-in"
 }
 
 test_minimal_update_skips_rex() {
     new_case remote-minimal
     fake_rex_host
-    write_dots_dropin "--tailscale-hostname rose-rex"
+    write_dots_dropin "--tailscale-hostname host-rex"
     cp "$REX_DROPIN" "$CASE_ROOT/before"
 
     run_update --profile minimal
@@ -718,7 +718,7 @@ test_minimal_update_skips_rex() {
 test_mac_update_is_quiet_about_rex_setup() {
     new_case remote-mac
     fake_rex_host
-    printf '%s\n' '#!/bin/bash' 'case "${1:-}" in -n) echo ghost.local ;; *) echo Darwin ;; esac' \
+    printf '%s\n' '#!/bin/bash' 'case "${1:-}" in -n) echo host2.local ;; *) echo Darwin ;; esac' \
         >"$FAKE_BIN/uname"
 
     run_update --profile remote
