@@ -563,6 +563,19 @@ test_zshrc_sources_local_zsh_after_prompt_and_plugins() {
     done
 }
 
+test_zshrc_rex_path_is_last() {
+    local zshrc="$REPO_ROOT/zsh/zshrc" rex_line local_line last_path
+    rex_line=$(grep -n -F 'export PATH="$REX_BIN_DIR:$PATH"' "$zshrc")
+    rex_line=${rex_line%%:*}
+    local_line=$(grep -n -F 'source "$HOME/.config/zsh/local.zsh"' "$zshrc" | tail -1)
+    local_line=${local_line%%:*}
+    last_path=$(grep -n -E 'PATH=|path\+?=|add_to_path ' "$zshrc" | tail -1)
+    last_path=${last_path%%:*}
+    [ -n "$rex_line" ] || fail "zshrc should put REX_BIN_DIR first in PATH"
+    [ "$rex_line" -gt "$local_line" ] || fail "the Rex PATH snippet must come after local.zsh"
+    assert_eq "$rex_line" "$last_path" "the Rex PATH snippet must be the last PATH change"
+}
+
 test_foreign_symlink_is_backed_up() {
     new_case foreign-link
     fake_minimal_commands
@@ -1174,6 +1187,7 @@ tests=(
     test_setup_leaves_local_zsh_alone
     test_zshrc_sources_local_zsh
     test_zshrc_sources_local_zsh_after_prompt_and_plugins
+    test_zshrc_rex_path_is_last
     test_foreign_symlink_is_backed_up
     test_managed_symlink_from_old_checkout_is_replaced
     test_present_packages_skip_apt

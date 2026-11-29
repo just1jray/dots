@@ -266,7 +266,7 @@ The device name and allow flag stick: later setup and update runs keep what the 
 2. Move `Rex.app` to `/Applications` and open it.
 3. For Tailscale, open **Settings > Server > Tailscale**: turn on **Serve over Tailscale**, set **Preferred Hostname** to `<host>-rex` (ghost uses `ghost-rex`), keep **Limit access to your Tailscale account** on, and sign in. Setup prints these steps with the name filled in. The app saves these settings; `rex server tailscale on` would last only until the server restarts. The CLI inside the app is `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`.
 
-**🐚 Shell.** Rex puts its own `rex` first in `PATH` and sets `REX_BIN_DIR` in its terminals. The end of `zsh/zshrc` puts `REX_BIN_DIR` back at the front, so `rex` always matches the server.
+**🐚 Shell.** Rex puts its own `rex` first in `PATH` and sets `REX_BIN_DIR` in its terminals. The very end of `zsh/zshrc`, after `local.zsh`, puts `REX_BIN_DIR` back at the front, so `rex` always matches the server even if `local.zsh` changes `PATH`.
 
 ### 🤖 Claude Code
 
