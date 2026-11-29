@@ -18,7 +18,7 @@ Used across various platforms for various things.
 - 🚀 **Modern tooling** with Starship prompt, Zinit plugin manager, and NVChad
 - ⌨️ **Vi mode** keybindings in zsh for modal editing
 - 🐂 **[herdr](https://herdr.dev)** as the daily agent/terminal workspace (Brewfile); tmux config remains for `full` when you still want it
-- 🦖 **[Rex](https://www.superlogical.com/rex/docs/installation)** terminal multiplexer (closed beta) with its own Tailscale device, opt-in through the `remote` profile
+- 🦖 **[Rex](https://www.superlogical.com/rex/docs/installation)** terminal multiplexer (closed beta) with its own Tailscale device, through the `remote` profile (and `full`)
 - 📋 **[eza](https://github.com/eza-community/eza)**-backed `ll` / `la` / jump+list aliases (`dev`, `src`, `dots`) with icons when installed
 - 🤖 **Claude Code configuration** with custom skills and git safety hooks
 
@@ -38,7 +38,7 @@ Used across various platforms for various things.
 - 🌟 **[Starship](https://starship.rs/)** - Fast, customizable cross-shell prompt
 - 📝 **[Neovim](https://neovim.io/)** - Modern vim with [NVChad](https://nvchad.com/) configuration
 - 🐂 **[herdr](https://herdr.dev)** - Terminal workspace manager for AI coding agents (preferred over tmux day-to-day)
-- 🦖 **[Rex](https://www.superlogical.com/rex/docs/installation)** - Superlogical's terminal multiplexer. Installed by the opt-in `remote` profile; see [Rex](#-rex)
+- 🦖 **[Rex](https://www.superlogical.com/rex/docs/installation)** - Superlogical's terminal multiplexer. Installed by the `remote` profile (and `full`); see [Rex](#-rex)
 - 📋 **[eza](https://github.com/eza-community/eza)** - Modern `ls` with colors, icons, and git status (`ll` / `la` / `lt`)
 - 🔍 **[fzf](https://github.com/junegunn/fzf)** - Fuzzy finder for command history and file search
 - 📂 **[zoxide](https://github.com/ajeetdsouza/zoxide)** - Smarter cd command
@@ -103,8 +103,8 @@ Options:
 Profiles:
   minimal   Shell essentials: zsh, starship, git, ghostty (default)
   ai        AI tools: Claude Code config, agent skills, Cursor CLI
-  full      Everything: minimal plus vim, tmux, Neovim, opencode, and a Nerd Font
-  remote    Remote access: Rex and its own Tailscale device. Never implied by full
+  full      Everything: minimal, ai, and remote, plus vim, tmux, Neovim, opencode, and a Nerd Font
+  remote    Remote access: Rex and its own Tailscale device
 
 `minimal` installs zsh, git, and Starship. `full` also installs Neovim, tmux, and JetBrains Mono Nerd Font. pyenv, nvm, Bun, Claude, and Ghostty stay optional. macOS uses Homebrew (Apple Silicon or Intel). Linux uses apt (as root, or through `sudo`; a non-terminal run needs passwordless `sudo`), or Linuxbrew only when `--brew` is passed. Starship is not in Debian or Ubuntu repositories, so setup installs it with the official installer into `~/.local/bin`.
 
@@ -139,6 +139,7 @@ clone no longer has the file; it is reported instead.
 | `minimal` | Zinit |
 | `full` | Zinit, TPM, and Neovim (Lazy) |
 | `ai` | none |
+| `remote` | none; re-applies Rex's Tailscale drop-in (also part of `full`) |
 
 `minimal` does not refresh TPM or Neovim. The script never reads from the terminal, so a non-TTY run cannot hang on a prompt. If no profile is linked yet, update assumes `minimal` (the setup default).
 
@@ -146,7 +147,10 @@ clone no longer has the file; it is reported instead.
 ./update.sh --dry-run
 ./update.sh --profile ai
 ./update.sh --profile full
+./update.sh --profile remote
 ```
+
+`remote` has no symlinks, so a plain `./update.sh` finds it only through `full`; on a `minimal` host with Rex, pass `--profile remote`. It rewrites `~/.config/systemd/user/rex.service.d/tailscale.conf` only when it differs and then runs `systemctl --user daemon-reload`. It never installs Rex, touches apt, or restarts a running server. `apt upgrade` upgrades Rex itself.
 
 Exit status is `0` only when every step succeeded. A failed `git pull`, plugin
 refresh, or relink is reported at the end and exits `1`, but the remaining
@@ -159,7 +163,7 @@ The `dots` shortcut jumps to the linked clone. It uses `~/Developer/src/dots` on
 
 0. 📦 **Installs profile packages**. `minimal`: zsh, git, Starship. `full`: also Neovim, tmux, and a Nerd Font. macOS uses Homebrew. Linux uses apt, or Linuxbrew only with `--brew`.
 1. 🍺 **Installs Homebrew packages** from `Brewfile` (only with `--brew`)
-2. 🦖 **Installs Rex and its Tailscale device** for `remote` only. See [Rex](#-rex)
+2. 🦖 **Installs Rex and its Tailscale device** for `remote` and `full`. See [Rex](#-rex)
 3. 📁 **Creates necessary directories** for configs and plugins
 4. 💾 **Backs up existing configs** (unless `--force` is used)
 5. 🔗 **Symlinks config files** to proper locations:
@@ -224,13 +228,14 @@ Customize Neovim by editing files in `nvim/lua/`. Plugin versions are per machin
 
 ### 🦖 Rex
 
-[Rex](https://www.superlogical.com/rex/docs/installation) is in closed beta. `./setup.sh` installs it only with the `remote` profile, for machines you want to reach from elsewhere (the Pis, ghost):
+[Rex](https://www.superlogical.com/rex/docs/installation) is in closed beta. `./setup.sh` installs it with the `remote` profile, which `full` includes. `minimal` and `ai` never install it:
 
 ```bash
-./setup.sh --profile full --profile remote      # or --profile minimal --profile remote
+./setup.sh --profile full                        # everything, Rex included
+./setup.sh --profile minimal --profile remote    # a lean host you still want to reach
 ```
 
-`remote` is separate because it does more than add config: it runs a long-lived server and puts the machine on the tailnet. `full` means every config, not every network exposure, so it never implies `remote`. Re-running setup is safe. `update.sh` doesn't touch Rex; `apt upgrade` upgrades it, and re-running `./setup.sh --profile remote` re-applies the drop-in. Set `DOTS_SKIP_REX=1` to skip Rex on a machine.
+`remote` is its own profile because it does more than add config: it runs a long-lived server and puts the machine on the tailnet. Re-running setup is safe. `./update.sh --profile remote` (or `full`) re-applies the Tailscale drop-in, and `apt upgrade` upgrades Rex. Set `DOTS_SKIP_REX=1` to skip Rex on a machine, including under `full`.
 
 **🐧 Linux (Debian, Ubuntu, Raspberry Pi OS; amd64 and arm64).** Setup does what the official `install.sh` does for apt, as separate steps you can read in `lib/rex.sh`:
 
