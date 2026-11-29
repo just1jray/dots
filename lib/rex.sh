@@ -19,15 +19,31 @@
 #
 # The personal server runs as the user: the package's user rex.socket
 # socket-activates the user rex.service on a local unix socket, and linger
-# keeps it running while logged out. No network listeners are configured.
+# keeps it running while logged out.
 #
-# DOTS_SKIP_REX=1 skips all of this.
+# Remote access uses Rex's built-in Tailscale (tsnet): the server joins the
+# tailnet as its own device, <short hostname>-rex, and only the Tailscale
+# user who owns that device may connect. It does not use `tailscale serve`,
+# whose :443 is taken on some hosts. On Linux a systemd user drop-in adds the
+# flags to rex.service. On macOS the Rex app starts the server and keeps its
+# Tailscale settings itself, so setup only says what to turn on.
+# The first sign-in is interactive. No auth key is stored anywhere.
+#
+# DOTS_SKIP_REX=1 skips all of this. DOTS_REX_TAILSCALE=0 skips only the
+# Tailscale part. DOTS_REX_TAILSCALE_HOSTNAME overrides the device name.
+# DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS=1 lets in anyone the tailnet ACLs
+# allow instead of only the owner.
 
 REX_REPO="https://pkgs.superlogical.com/rex"
 REX_KEY_FINGERPRINT="E28636AC71905C6DDE40C1EDFAA6B80F641307A7"
 REX_DOCS="https://www.superlogical.com/rex/docs/installation"
+REX_TAILSCALE_DOCS="https://www.superlogical.com/rex/docs/linux/remote-access.md#built-in-tailscale"
 # Overridable so the regression tests can write somewhere other than /etc.
 REX_APT_ETC="${REX_APT_ETC:-/etc/apt}"
+REX_USER_UNIT="${REX_USER_UNIT:-/usr/lib/systemd/user/rex.service}"
+# The package's ExecStart, used when the unit file can't be read.
+REX_DEFAULT_EXEC_START="/usr/bin/rex server run --log-format text"
+REX_MAC_CLI="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
 
 REX_SUDO=()
 
@@ -44,12 +60,64 @@ install_rex() {
 }
 
 check_rex_mac() {
+    local host
     if [ -d /Applications/Rex.app ] || [ -d "$HOME/Applications/Rex.app" ]; then
         log_info "Rex for Mac is installed. It runs its own server."
+    else
+        log_warning "Rex for Mac is not installed. It has no Homebrew cask or scripted installer."
+        log_info "  Download it from $REX_DOCS (closed beta) and move Rex.app to /Applications."
+    fi
+
+    rex_tailscale_wanted || return 0
+    if ! host=$(rex_tailscale_hostname); then
+        log_warning "Rex: could not derive a Tailscale device name from '$(uname -n)'. Set DOTS_REX_TAILSCALE_HOSTNAME."
         return 0
     fi
-    log_warning "Rex for Mac is not installed. It has no Homebrew cask or scripted installer."
-    log_info "  Download it from $REX_DOCS (closed beta) and move Rex.app to /Applications."
+    # `rex server tailscale on` lasts only until the server restarts, and the
+    # app, not a launch flag, decides how its server starts. The app's
+    # Settings > Server > Tailscale is what persists.
+    log_info "Rex: Tailscale on macOS is set in the app: Settings > Server > Tailscale."
+    log_info "  Turn on Serve over Tailscale, set Preferred Hostname to $host, and keep"
+    log_info "  Limit access to your Tailscale account on. The app shows the sign-in link."
+    rex_report_tailscale_login "$REX_MAC_CLI"
+}
+
+rex_tailscale_wanted() {
+    if [ "${DOTS_REX_TAILSCALE:-1}" = 0 ]; then
+        log_info "Rex: Tailscale skipped because DOTS_REX_TAILSCALE=0."
+        return 1
+    fi
+}
+
+# Tailnet device name: DOTS_REX_TAILSCALE_HOSTNAME, else <short hostname>-rex.
+# Fails unless the result is one DNS label, as Tailscale requires.
+rex_tailscale_hostname() {
+    local name="${DOTS_REX_TAILSCALE_HOSTNAME:-}"
+    if [ -z "$name" ]; then
+        name=$(uname -n 2>/dev/null) || name=""
+        name=${name%%.*}
+        [ -n "$name" ] && name="$name-rex"
+    fi
+    name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
+    case "$name" in
+        ''|-*|*-|*[!a-z0-9-]*) return 1 ;;
+    esac
+    [ "${#name}" -le 63 ] || return 1
+    printf '%s\n' "$name"
+}
+
+# Prints the pending Tailscale sign-in link, if the running server has one.
+# Never starts a server. $1 is a rex binary to try before the one on PATH.
+rex_report_tailscale_login() {
+    local cli="${1:-}" url
+    if [ ! -x "$cli" ]; then
+        cli=$(command -v rex 2>/dev/null) || return 0
+    fi
+    url=$("$cli" --autostart=false server status --json 2>/dev/null \
+        | grep -o 'https://login\.tailscale\.com/[^"[:space:]]*' | head -n1) || url=""
+    if [ -n "$url" ]; then
+        log_warning "Rex: Tailscale is waiting for its first sign-in. Open: $url"
+    fi
 }
 
 # Sets REX_SUDO to what runs a command as root. Returns 1 when that needs a
@@ -213,6 +281,9 @@ install_rex_linux() {
     if [ "${DRY_RUN:-false}" = true ]; then
         log_info "Would set up the Rex apt repository ($REX_REPO/apt, stable, else preview) and install rex"
         log_info "Would enable the user rex.socket and turn on linger for $(id -un)"
+        if [ "${DOTS_REX_TAILSCALE:-1}" != 0 ]; then
+            log_info "Would write $(rex_tailscale_dropin) to add Rex's built-in Tailscale ($(rex_tailscale_hostname || echo '<invalid hostname>'))"
+        fi
         return 0
     fi
 
@@ -270,21 +341,26 @@ install_rex_linux() {
         log_success "Installed Rex ($channel channel)."
     fi
 
-    enable_rex_user_server
+    if enable_rex_user_server; then
+        configure_rex_tailscale_linux
+    elif [ "${DOTS_REX_TAILSCALE:-1}" != 0 ]; then
+        log_info "Rex: Tailscale is set on the user rex.service, so it is skipped too."
+    fi
 }
 
 # User rex.socket plus linger, as the login user. Root gets no personal server.
+# Returns 1 when there is no user rex.socket to configure.
 enable_rex_user_server() {
     local user
     user=$(id -un)
 
     if [ "$(id -u)" -eq 0 ]; then
         log_info "Rex: running as root; not enabling a personal server. Re-run setup as your user."
-        return 0
+        return 1
     fi
     if ! command_exists systemctl || ! systemctl --user show-environment >/dev/null 2>&1; then
         log_info "Rex: no systemd user manager; skipping the persistent server. rex starts one on demand."
-        return 0
+        return 1
     fi
 
     if systemctl --user is-enabled rex.socket >/dev/null 2>&1; then
@@ -294,7 +370,7 @@ enable_rex_user_server() {
     else
         log_error "Rex: could not enable the user rex.socket."
         record_failure "Rex server"
-        return 0
+        return 1
     fi
 
     if [ "$(loginctl show-user "$user" --property=Linger --value 2>/dev/null)" = yes ]; then
@@ -305,4 +381,95 @@ enable_rex_user_server() {
         log_warning "Rex: could not turn on linger. An admin can run: loginctl enable-linger $user"
         record_failure "Rex linger"
     fi
+}
+
+rex_tailscale_dropin() {
+    printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/rex.service.d/tailscale.conf"
+}
+
+# The package unit's ExecStart. A drop-in must clear it and repeat it whole
+# to add flags. Continued lines are not parsed; the default is used instead.
+rex_unit_exec_start() {
+    local line=""
+    if [ -r "$REX_USER_UNIT" ]; then
+        line=$(sed -n 's/^ExecStart=\(..*\)$/\1/p' "$REX_USER_UNIT" | tail -n1)
+    fi
+    case "$line" in
+        ''|*\\) line=$REX_DEFAULT_EXEC_START ;;
+    esac
+    printf '%s\n' "$line"
+}
+
+# Writes the rex.service drop-in that turns on built-in Tailscale, then
+# reloads the user manager. A running server is not restarted, because that
+# ends the programs in its terminals; it picks the flags up on its next start.
+configure_rex_tailscale_linux() {
+    local dropin host flags tmp backup
+
+    rex_tailscale_wanted || return 0
+    dropin=$(rex_tailscale_dropin)
+    if ! host=$(rex_tailscale_hostname); then
+        log_error "Rex: '$(uname -n)' does not make a valid Tailscale device name. Set DOTS_REX_TAILSCALE_HOSTNAME."
+        record_failure "Rex Tailscale"
+        return 0
+    fi
+    flags="--tailscale --tailscale-hostname $host"
+    if [ "${DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS:-0}" = 1 ]; then
+        flags="$flags --tailscale-allow-tailnet-members"
+    fi
+
+    tmp=$(mktemp)
+    cat >"$tmp" <<DROPIN
+# Written by dots (lib/rex.sh). Re-run setup to change it; edits are replaced.
+# Rex's built-in Tailscale: this server is its own tailnet device, $host.
+[Service]
+ExecStart=
+ExecStart=$(rex_unit_exec_start) $flags
+DROPIN
+
+    if [ -f "$dropin" ] && cmp -s "$tmp" "$dropin"; then
+        rm -f "$tmp"
+        log_info "Rex: Tailscale drop-in already up to date ($host)."
+        if [ "$(systemctl --user show rex.service --property=NeedDaemonReload --value 2>/dev/null)" = yes ] \
+            && ! systemctl --user daemon-reload; then
+            log_error "Rex: systemctl --user daemon-reload failed."
+            record_failure "Rex Tailscale"
+        fi
+        rex_report_tailscale_login
+        return 0
+    fi
+
+    if [ -e "$dropin" ]; then
+        backup="$dropin.old_$(date +%F_%H-%M-%S)"
+        if ! mv "$dropin" "$backup"; then
+            rm -f "$tmp"
+            log_error "Rex: could not back up $dropin"
+            record_failure "Rex Tailscale"
+            return 0
+        fi
+        log_info "Rex: backed up the previous drop-in to $backup"
+    fi
+    if ! mkdir -p "$(dirname "$dropin")" || ! mv "$tmp" "$dropin"; then
+        rm -f "$tmp"
+        log_error "Rex: could not write $dropin"
+        record_failure "Rex Tailscale"
+        return 0
+    fi
+    chmod 0644 "$dropin"
+    log_success "Rex: wrote $dropin ($flags)"
+
+    if ! systemctl --user daemon-reload; then
+        log_error "Rex: systemctl --user daemon-reload failed."
+        record_failure "Rex Tailscale"
+        return 0
+    fi
+
+    if systemctl --user is-active --quiet rex.service; then
+        log_warning "Rex: the running server keeps its old flags until it restarts, which ends the programs in its terminals."
+        log_info "  When that's fine: systemctl --user restart rex.service"
+    fi
+    log_info "Rex: the first Tailscale sign-in is interactive. Once the server runs with these flags:"
+    log_info "  rex server tailscale login    (or the login URL in: rex --autostart=false server status --json)"
+    log_info "  Then reach it at https://$host.<tailnet>.ts.net. See $REX_TAILSCALE_DOCS"
+    rex_report_tailscale_login
 }

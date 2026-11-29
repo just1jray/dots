@@ -50,13 +50,16 @@ print_usage() {
     echo "  -p, --profile <name>    Install a specific profile (repeatable, stackable)"
     echo
     echo "Profiles:"
-    echo "  minimal   Shell essentials: zsh, starship, git, ghostty, rex (default)"
+    echo "  minimal   Shell essentials: zsh, starship, git, ghostty (default)"
     echo "  ai        AI tools: Claude Code config, agent skills, Cursor CLI"
     echo "  full      Everything: minimal and ai, plus vim, tmux, Neovim, opencode,"
-    echo "            btop, and a Nerd Font"
+    echo "            btop, and a Nerd Font. Does not include remote."
+    echo "  remote    Remote access: the Rex server and its own Tailscale device."
+    echo "            Opt-in only, because it puts this machine on the tailnet."
     echo
     echo "Profiles are composable. Combine them with multiple --profile flags:"
     echo "  $0 --profile minimal --profile ai"
+    echo "  $0 --profile full --profile remote"
     echo
     echo "Profile packages (separate from the Brewfile). Commands already on PATH are skipped:"
     echo "  minimal   zsh, git, starship, fzf, zoxide, and eza"
@@ -68,10 +71,14 @@ print_usage() {
     echo "  --brew    On Linux, install those packages with Linuxbrew instead of apt"
     echo "pyenv, nvm, Bun, Claude, and Ghostty are never installed as requirements."
     echo
-    echo "Rex (minimal profile):"
+    echo "Rex (remote profile):"
     echo "  Linux     rex from Superlogical's signed apt repo (stable, else preview),"
     echo "            then the user rex.socket and loginctl linger. amd64/arm64 only."
-    echo "  macOS     Rex for Mac has no cask; setup says how to install it by hand."
+    echo "            A user drop-in for rex.service adds built-in Tailscale as"
+    echo "            <short hostname>-rex, owner only. First sign-in is interactive."
+    echo "  macOS     Rex for Mac has no cask; setup says how to install it by hand"
+    echo "            and which Tailscale settings to turn on in the app."
+    echo "  DOTS_SKIP_REX=1 skips Rex. DOTS_REX_TAILSCALE=0 skips only Tailscale."
     echo
     echo "Update an existing install with ./update.sh (same directory as this script):"
     echo "  ./update.sh --help"
@@ -125,16 +132,16 @@ while [[ $# -gt 0 ]]; do
             ;;
         -p|--profile)
             if [[ -z "${2:-}" ]]; then
-                echo -e "${RED}Error:${NC} --profile requires a value (minimal, ai, full)"
+                echo -e "${RED}Error:${NC} --profile requires a value (minimal, ai, full, remote)"
                 print_usage
                 exit 1
             fi
             case $2 in
-                minimal|ai|full)
+                minimal|ai|full|remote)
                     PROFILES+=("$2")
                     ;;
                 *)
-                    echo -e "${RED}Error:${NC} Unknown profile: $2 (valid: minimal, ai, full)"
+                    echo -e "${RED}Error:${NC} Unknown profile: $2 (valid: minimal, ai, full, remote)"
                     print_usage
                     exit 1
                     ;;
@@ -154,11 +161,15 @@ if [ ${#PROFILES[@]} -eq 0 ]; then
     PROFILES=("minimal")
 fi
 
-# Check if a profile is active
+# Check if a profile is active. full implies every profile except remote,
+# which changes what the machine exposes on the network and must be asked for.
 profile_active() {
     local target="$1"
     for p in "${PROFILES[@]}"; do
-        if [[ "$p" == "full" || "$p" == "$target" ]]; then
+        if [[ "$p" == "$target" ]]; then
+            return 0
+        fi
+        if [[ "$p" == "full" && "$target" != "remote" ]]; then
             return 0
         fi
     done
@@ -1209,7 +1220,7 @@ main() {
     if ! install_profile_packages; then
         PACKAGE_INSTALL_FAILED=true
     fi
-    if profile_active "minimal"; then
+    if profile_active "remote"; then
         install_rex
     fi
     if profile_active "full"; then

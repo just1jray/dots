@@ -41,14 +41,14 @@ assert_contains() {
     local needle=$1
     local file=$2
     local message=$3
-    grep -F "$needle" "$file" >/dev/null || fail "$message (missing '$needle')"
+    grep -F -- "$needle" "$file" >/dev/null || fail "$message (missing '$needle')"
 }
 
 assert_not_contains() {
     local needle=$1
     local file=$2
     local message=$3
-    if grep -F "$needle" "$file" >/dev/null; then
+    if grep -F -- "$needle" "$file" >/dev/null; then
         fail "$message (unexpected '$needle')"
     fi
 }
@@ -119,13 +119,19 @@ fake_agent_skills() {
         >"$AGENT_SKILLS_DIR/scripts/install.sh"
 }
 
-# A Debian host for the Rex step: arm64, sudo that works, apt that installs
-# rex from Rex's repository, and a systemd user manager. $1 is the stable
-# suite's state: "missing" (404, as today) or "present".
+# A Debian host named rose for the Rex step: arm64, sudo that works, apt that
+# installs rex from Rex's repository, and a systemd user manager. $1 is the
+# stable suite's state: "missing" (404, as today) or "present".
 fake_rex_linux() {
     local stable=${1:-missing}
     REX_APT_ETC="$CASE_ROOT/etc/apt"
-    export REX_APT_ETC
+    REX_USER_UNIT="$CASE_ROOT/rex.service"
+    REX_DROPIN="$HOME/.config/systemd/user/rex.service.d/tailscale.conf"
+    export REX_APT_ETC REX_USER_UNIT
+    unset XDG_CONFIG_HOME
+    printf '%s\n' '[Service]' 'Type=notify' 'ExecStart=/usr/bin/rex server run --log-format text' \
+        >"$REX_USER_UNIT"
+    write_fake uname 'case "${1:-}" in -n) echo rose.lan ;; *) echo Linux ;; esac'
     write_fake id \
         'case "${1:-}" in -u) echo 1000 ;; -un) echo jray ;; *) echo 1000 ;; esac'
     write_fake sudo 'printf "sudo %s\n" "$*" >>"$TOOL_LOG"' '[ "$1" = -n ] && shift' '"$@"'
@@ -319,7 +325,7 @@ test_claude_profile_is_rejected() {
     run_setup --profile claude --skip-plugins --yes
 
     assert_eq "1" "$SETUP_STATUS" "legacy claude profile should be rejected"
-    assert_contains "Unknown profile: claude (valid: minimal, ai, full)" "$OUTPUT" \
+    assert_contains "Unknown profile: claude (valid: minimal, ai, full, remote)" "$OUTPUT" \
         "rejection should identify canonical profiles"
 }
 
@@ -798,7 +804,7 @@ test_rex_linux_falls_back_to_preview_and_persists() {
     fake_minimal_commands
     fake_rex_linux missing
 
-    run_setup --profile minimal --skip-plugins
+    run_setup --profile minimal --profile remote --skip-plugins
 
     assert_eq "0" "$SETUP_STATUS" "Rex should install on arm64 Debian"
     local sources="$REX_APT_ETC/sources.list.d/rex.sources"
@@ -813,14 +819,20 @@ test_rex_linux_falls_back_to_preview_and_persists() {
     assert_contains "systemctl --user enable --now rex.socket" "$TOOL_LOG" \
         "the user socket should be enabled"
     assert_contains "loginctl enable-linger jray" "$TOOL_LOG" "linger should be turned on"
-    assert_not_contains "rex server" "$TOOL_LOG" "no server flags or listeners are configured"
+    assert_contains "ExecStart=/usr/bin/rex server run --log-format text --tailscale --tailscale-hostname rose-rex" \
+        "$REX_DROPIN" "the drop-in should add built-in Tailscale named after the short hostname"
+    assert_contains "ExecStart=" "$REX_DROPIN" "the drop-in should clear the packaged ExecStart"
+    assert_not_contains "allow-tailnet-members" "$REX_DROPIN" "only the owner may connect by default"
+    assert_contains "systemctl --user daemon-reload" "$TOOL_LOG" "the user manager should reload"
+    assert_not_contains "restart" "$TOOL_LOG" "a running server must not be restarted"
+    assert_contains "rex server tailscale login" "$OUTPUT" "the first sign-in step should be printed"
 }
 
 test_rex_rerun_changes_nothing() {
     new_case rex-rerun
     fake_minimal_commands
     fake_rex_linux missing
-    run_setup --profile minimal --skip-plugins
+    run_setup --profile minimal --profile remote --skip-plugins
     assert_eq "0" "$SETUP_STATUS" "first Rex run should succeed"
 
     write_fake dpkg-query 'printf "%s" "Superlogical <hello@superlogical.com>"'
@@ -828,13 +840,20 @@ test_rex_rerun_changes_nothing() {
     write_fake loginctl 'printf "loginctl %s\n" "$*" >>"$TOOL_LOG"' \
         'case "$1" in show-user) echo yes ;; esac'
     : >"$TOOL_LOG"
-    run_setup --profile minimal --skip-plugins
+    run_setup --profile minimal --profile remote --skip-plugins
 
     assert_eq "0" "$SETUP_STATUS" "second Rex run should succeed"
     assert_not_contains "apt-get" "$TOOL_LOG" "an installed Rex with unchanged repo files needs no apt"
     assert_not_contains "enable --now" "$TOOL_LOG" "an enabled socket is left alone"
     assert_not_contains "enable-linger" "$TOOL_LOG" "linger already on is left alone"
     assert_not_contains "Wrote " "$OUTPUT" "unchanged repo files are not rewritten"
+    assert_not_contains "daemon-reload" "$TOOL_LOG" "an unchanged drop-in needs no reload"
+    assert_contains "Tailscale drop-in already up to date (rose-rex)" "$OUTPUT" \
+        "the rerun should report the drop-in as current"
+    local old
+    for old in "$REX_DROPIN".old_*; do
+        [ ! -e "$old" ] || fail "an unchanged drop-in must not be backed up"
+    done
 }
 
 test_rex_prefers_stable_once_it_exists() {
@@ -842,7 +861,7 @@ test_rex_prefers_stable_once_it_exists() {
     fake_minimal_commands
     fake_rex_linux present
 
-    run_setup --profile minimal --skip-plugins
+    run_setup --profile minimal --profile remote --skip-plugins
 
     assert_eq "0" "$SETUP_STATUS" "Rex should install from stable"
     assert_contains "Suites: stable" "$REX_APT_ETC/sources.list.d/rex.sources" \
@@ -855,7 +874,7 @@ test_rex_skips_unsupported_arch() {
     fake_rex_linux missing
     write_fake dpkg 'printf "%s\n" armhf'
 
-    run_setup --profile minimal --skip-plugins
+    run_setup --profile minimal --profile remote --skip-plugins
 
     assert_eq "0" "$SETUP_STATUS" "an unsupported architecture is a clean skip"
     assert_contains "no package for architecture 'armhf'" "$OUTPUT" "the skip should be reported"
@@ -868,7 +887,7 @@ test_rex_rejects_wrong_signing_key() {
     fake_rex_linux missing
     write_fake gpg 'echo "fpr:::::::::0000000000000000000000000000000000000000:"'
 
-    run_setup --profile minimal --skip-plugins
+    run_setup --profile minimal --profile remote --skip-plugins
 
     assert_eq "1" "$SETUP_STATUS" "a wrong key is a reported failure"
     assert_contains "Setup finished with failures: Rex install" "$OUTPUT" "the summary should name Rex"
@@ -879,14 +898,17 @@ test_rex_rejects_wrong_signing_key() {
 test_rex_mac_without_app_is_a_manual_step() {
     new_case rex-mac
     fake_minimal_commands
-    write_fake uname 'printf "%s\n" Darwin'
+    write_fake uname 'case "${1:-}" in -n) echo ghost.local ;; *) echo Darwin ;; esac'
 
-    run_setup --profile minimal --skip-plugins
+    run_setup --profile minimal --profile remote --skip-plugins
 
     assert_eq "0" "$SETUP_STATUS" "a missing Rex.app must not fail setup"
     if [ ! -d /Applications/Rex.app ]; then
         assert_contains "Rex for Mac is not installed" "$OUTPUT" "the manual step should be printed"
     fi
+    assert_contains "Settings > Server > Tailscale" "$OUTPUT" "the Mac Tailscale step should be printed"
+    assert_contains "Preferred Hostname to ghost-rex" "$OUTPUT" "the Mac device name should match ghost-rex"
+    [ ! -e "$HOME/.config/systemd" ] || fail "macOS must not get a systemd drop-in"
 }
 
 test_rex_opt_out() {
@@ -894,10 +916,66 @@ test_rex_opt_out() {
     fake_minimal_commands
     fake_rex_linux missing
 
-    DOTS_SKIP_REX=1 run_setup --profile minimal --skip-plugins
+    DOTS_SKIP_REX=1 run_setup --profile minimal --profile remote --skip-plugins
 
     assert_eq "0" "$SETUP_STATUS" "opting out should succeed"
     assert_not_contains "curl" "$TOOL_LOG" "opting out should skip Rex entirely"
+}
+
+test_rex_is_not_in_minimal_or_full() {
+    new_case rex-not-default
+    fake_minimal_commands
+    fake_rex_linux missing
+
+    run_setup --profile minimal --skip-plugins
+    assert_eq "0" "$SETUP_STATUS" "minimal should succeed"
+    assert_not_contains "superlogical" "$TOOL_LOG" "minimal must not touch Rex"
+
+    run_setup --profile full --skip-plugins
+    assert_not_contains "superlogical" "$TOOL_LOG" "full must not imply remote"
+    [ ! -e "$REX_DROPIN" ] || fail "no Tailscale drop-in without the remote profile"
+}
+
+test_rex_tailscale_replaces_a_hand_written_dropin() {
+    new_case rex-hand-dropin
+    fake_minimal_commands
+    fake_rex_linux missing
+    mkdir -p "$(dirname "$REX_DROPIN")"
+    printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=/usr/bin/rex server run --tailscale' >"$REX_DROPIN"
+
+    run_setup --profile minimal --profile remote --skip-plugins
+
+    assert_eq "0" "$SETUP_STATUS" "replacing a hand-written drop-in should succeed"
+    assert_contains "--tailscale-hostname rose-rex" "$REX_DROPIN" "the drop-in should be the managed one"
+    ls "$(dirname "$REX_DROPIN")"/tailscale.conf.old_* >/dev/null 2>&1 \
+        || fail "the hand-written drop-in should be backed up"
+}
+
+test_rex_tailscale_options() {
+    new_case rex-ts-members
+    fake_minimal_commands
+    fake_rex_linux missing
+    DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS=1 DOTS_REX_TAILSCALE_HOSTNAME=Poke-Rex \
+        run_setup --profile minimal --profile remote --skip-plugins
+    assert_eq "0" "$SETUP_STATUS" "the opt-in flags should succeed"
+    assert_contains "--tailscale --tailscale-hostname poke-rex --tailscale-allow-tailnet-members" \
+        "$REX_DROPIN" "the override and tailnet-members opt-in should be applied"
+
+    new_case rex-ts-off
+    fake_minimal_commands
+    fake_rex_linux missing
+    DOTS_REX_TAILSCALE=0 run_setup --profile minimal --profile remote --skip-plugins
+    assert_eq "0" "$SETUP_STATUS" "skipping Tailscale should succeed"
+    assert_contains "systemctl --user enable --now rex.socket" "$TOOL_LOG" "Rex itself is still set up"
+    [ ! -e "$REX_DROPIN" ] || fail "DOTS_REX_TAILSCALE=0 must not write the drop-in"
+
+    new_case rex-ts-badname
+    fake_minimal_commands
+    fake_rex_linux missing
+    DOTS_REX_TAILSCALE_HOSTNAME=bad_name run_setup --profile minimal --profile remote --skip-plugins
+    assert_eq "1" "$SETUP_STATUS" "an invalid device name is a reported failure"
+    assert_contains "Setup finished with failures: Rex Tailscale" "$OUTPUT" "the summary should name it"
+    [ ! -e "$REX_DROPIN" ] || fail "an invalid name must not be written"
 }
 
 tests=(
@@ -908,6 +986,9 @@ tests=(
     test_rex_rejects_wrong_signing_key
     test_rex_mac_without_app_is_a_manual_step
     test_rex_opt_out
+    test_rex_is_not_in_minimal_or_full
+    test_rex_tailscale_replaces_a_hand_written_dropin
+    test_rex_tailscale_options
     test_font_counter_survives_set_e
     test_root_apt_does_not_use_sudo
     test_partial_apt_failure_returns_nonzero
