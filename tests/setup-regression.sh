@@ -992,10 +992,10 @@ test_rex_tailscale_options() {
     new_case rex-ts-members
     fake_minimal_commands
     fake_rex_linux missing
-    DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS=1 DOTS_REX_TAILSCALE_HOSTNAME=Host-Rex \
+    DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS=1 DOTS_REX_TAILSCALE_HOSTNAME=Host2-Rex \
         run_setup --profile minimal --profile remote --skip-plugins
     assert_eq "0" "$SETUP_STATUS" "the opt-in flags should succeed"
-    assert_contains "--tailscale --tailscale-hostname host-rex --tailscale-allow-tailnet-members" \
+    assert_contains "--tailscale --tailscale-hostname host2-rex --tailscale-allow-tailnet-members" \
         "$REX_DROPIN" "the override and tailnet-members opt-in should be applied"
 
     new_case rex-ts-off
