@@ -453,6 +453,26 @@ test_rerun_leaves_correct_links_alone() {
     assert_not_contains "Linked: " "$OUTPUT" "correct links must not be relinked"
 }
 
+test_setup_leaves_local_zsh_alone() {
+    new_case local-zsh
+    fake_minimal_commands
+    mkdir -p "$HOME/.config/zsh"
+    printf '%s\n' 'export DOTS_LOCAL_MARKER=1' >"$HOME/.config/zsh/local.zsh"
+
+    run_setup --profile minimal --skip-plugins
+    assert_eq "0" "$SETUP_STATUS" "setup should succeed"
+    run_setup --profile minimal --skip-plugins
+    assert_eq "0" "$SETUP_STATUS" "setup rerun should succeed"
+
+    [ ! -L "$HOME/.config/zsh/local.zsh" ] || fail "local.zsh must not become a managed link"
+    assert_eq "export DOTS_LOCAL_MARKER=1" "$(cat "$HOME/.config/zsh/local.zsh")" \
+        "setup must not rewrite the machine-local zsh file"
+    local backup
+    for backup in "$HOME"/.config/zsh/local.zsh.*; do
+        [ ! -e "$backup" ] || fail "setup must not back up local.zsh: $backup"
+    done
+}
+
 # Runs the zshrc block that loads local.zsh, from its comment to its closing fi.
 run_zshrc_local_block() {
     local block
@@ -758,6 +778,7 @@ tests=(
     test_setup_from_another_cwd_links_this_clone
     test_missing_source_is_a_failure
     test_rerun_leaves_correct_links_alone
+    test_setup_leaves_local_zsh_alone
     test_zshrc_sources_local_zsh
     test_zshrc_sources_local_zsh_after_prompt_and_plugins
     test_foreign_symlink_is_backed_up
