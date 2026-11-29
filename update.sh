@@ -7,6 +7,7 @@
 #   minimal  Zinit
 #   full     Zinit, TPM, and Neovim (Lazy)
 #   ai       Claude and Cursor CLI config; no plugin managers
+#   remote   Rex's Tailscale drop-in (also run by full)
 #
 # The clone is the directory that contains this script, not a fixed path.
 # ~/Developer/src/dots is only the default for the `dots` shortcut.
@@ -94,8 +95,11 @@ print_usage() {
     echo "  minimal   Refresh Zinit only. Does not refresh TPM or Neovim."
     echo "  ai        Relink Claude config, register its hooks, and merge Cursor CLI"
     echo "            preferences. No plugin managers."
-    echo "  full      Includes minimal and ai, and refreshes TPM and Neovim."
+    echo "  full      Includes minimal, ai, and remote, and refreshes TPM and Neovim."
     echo "            TPM refresh starts a tmux server if none is running."
+    echo "  remote    Re-sync the Tailscale drop-in setup wrote for the user rex.service."
+    echo "            Does not install Rex, touch apt, or restart a running server."
+    echo "            Has no links, so it is not detected on its own; pass it explicitly."
     echo
     echo "With no --profile, links under \$HOME decide the profile. If nothing"
     echo "is linked yet, the default is minimal (the same default as ./setup.sh)."
@@ -116,6 +120,11 @@ profile_active() {
         fi
     done
     return 1
+}
+
+# lib/rex.sh reports failed steps through this.
+record_failure() {
+    CONFIG_FAILURES=$((CONFIG_FAILURES + 1))
 }
 
 points_at_rel() {
@@ -465,7 +474,7 @@ relink_configs() {
         log_info "No config files to link for this profile."
     fi
 
-    for pair in "${LINK_PAIRS[@]}"; do
+    for pair in ${LINK_PAIRS[@]+"${LINK_PAIRS[@]}"}; do
         IFS='|' read -r source_path target_path rel <<<"$pair"
         if [ "$claude_home_ready" = false ]; then
             case "$target_path" in
@@ -477,7 +486,7 @@ relink_configs() {
         fi
     done
 
-    for managed in "${MANAGED_LINKS[@]}"; do
+    for managed in ${MANAGED_LINKS[@]+"${MANAGED_LINKS[@]}"}; do
         IFS='|' read -r rel target_path <<<"$managed"
         if ! prune_stale_link "$rel" "$target_path"; then
             RELINK_FAILURES=$((RELINK_FAILURES + 1))
@@ -648,17 +657,17 @@ parse_args() {
                 ;;
             -p|--profile)
                 if [[ -z "${2:-}" ]]; then
-                    log_error "--profile requires a value (minimal, ai, full)"
+                    log_error "--profile requires a value (minimal, ai, full, remote)"
                     print_usage
                     exit 1
                 fi
                 case $2 in
-                    minimal|ai|full)
+                    minimal|ai|full|remote)
                         PROFILES+=("$2")
                         PROFILE_FROM_FLAG=true
                         ;;
                     *)
-                        log_error "Unknown profile: $2 (valid: minimal, ai, full)"
+                        log_error "Unknown profile: $2 (valid: minimal, ai, full, remote)"
                         print_usage
                         exit 1
                         ;;
@@ -708,6 +717,10 @@ main() {
     fi
     echo
     refresh_plugins
+    if profile_active "remote"; then
+        echo
+        refresh_rex_remote
+    fi
 
     echo
     if [ "$DRY_RUN" = true ]; then
@@ -771,6 +784,8 @@ source "$ROOT/lib/links.sh"
 source "$ROOT/lib/claude-hooks.sh"
 # shellcheck source=lib/agent-skills.sh
 source "$ROOT/lib/agent-skills.sh"
+# shellcheck source=lib/rex.sh
+source "$ROOT/lib/rex.sh"
 
 if [ -f "$ROOT/lib/dots-root.sh" ]; then
     # shellcheck source=lib/dots-root.sh

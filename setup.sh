@@ -31,6 +31,8 @@ source "$REPO_DIR/lib/links.sh"
 source "$REPO_DIR/lib/claude-hooks.sh"
 # shellcheck source=lib/agent-skills.sh
 source "$REPO_DIR/lib/agent-skills.sh"
+# shellcheck source=lib/rex.sh
+source "$REPO_DIR/lib/rex.sh"
 
 # Print usage information
 print_usage() {
@@ -50,11 +52,13 @@ print_usage() {
     echo "Profiles:"
     echo "  minimal   Shell essentials: zsh, starship, git, ghostty (default)"
     echo "  ai        AI tools: Claude Code config, agent skills, Cursor CLI"
-    echo "  full      Everything: minimal and ai, plus vim, tmux, Neovim, opencode,"
-    echo "            btop, and a Nerd Font"
+    echo "  full      Everything: minimal, ai, and remote, plus vim, tmux, Neovim,"
+    echo "            opencode, btop, and a Nerd Font"
+    echo "  remote    Remote access: the Rex server and its own Tailscale device"
     echo
     echo "Profiles are composable. Combine them with multiple --profile flags:"
     echo "  $0 --profile minimal --profile ai"
+    echo "  $0 --profile minimal --profile remote"
     echo
     echo "Profile packages (separate from the Brewfile). Commands already on PATH are skipped:"
     echo "  minimal   zsh, git, starship, fzf, zoxide, and eza"
@@ -65,6 +69,15 @@ print_usage() {
     echo "            starship comes from its official installer into ~/.local/bin."
     echo "  --brew    On Linux, install those packages with Linuxbrew instead of apt"
     echo "pyenv, nvm, Bun, Claude, and Ghostty are never installed as requirements."
+    echo
+    echo "Rex (remote and full profiles):"
+    echo "  Linux     rex from Superlogical's signed apt repo (stable, else preview),"
+    echo "            then the user rex.socket and loginctl linger. amd64/arm64 only."
+    echo "            A user drop-in for rex.service adds built-in Tailscale as"
+    echo "            <short hostname>-rex, owner only. First sign-in is interactive."
+    echo "  macOS     Rex for Mac has no cask; setup says how to install it by hand"
+    echo "            and which Tailscale settings to turn on in the app."
+    echo "  DOTS_SKIP_REX=1 skips Rex. DOTS_REX_TAILSCALE=0 skips only Tailscale."
     echo
     echo "Update an existing install with ./update.sh (same directory as this script):"
     echo "  ./update.sh --help"
@@ -118,16 +131,16 @@ while [[ $# -gt 0 ]]; do
             ;;
         -p|--profile)
             if [[ -z "${2:-}" ]]; then
-                echo -e "${RED}Error:${NC} --profile requires a value (minimal, ai, full)"
+                echo -e "${RED}Error:${NC} --profile requires a value (minimal, ai, full, remote)"
                 print_usage
                 exit 1
             fi
             case $2 in
-                minimal|ai|full)
+                minimal|ai|full|remote)
                     PROFILES+=("$2")
                     ;;
                 *)
-                    echo -e "${RED}Error:${NC} Unknown profile: $2 (valid: minimal, ai, full)"
+                    echo -e "${RED}Error:${NC} Unknown profile: $2 (valid: minimal, ai, full, remote)"
                     print_usage
                     exit 1
                     ;;
@@ -1201,6 +1214,9 @@ main() {
     install_brew_packages
     if ! install_profile_packages; then
         PACKAGE_INSTALL_FAILED=true
+    fi
+    if profile_active "remote"; then
+        install_rex
     fi
     if profile_active "full"; then
         INSTALL_FONT=true

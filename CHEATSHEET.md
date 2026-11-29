@@ -363,10 +363,11 @@ Use as `git <alias>`.
 | Task | Command |
 | --- | --- |
 | Install (minimal, default) | `./setup.sh` |
-| Install full | `./setup.sh --profile full` |
+| Install full (includes remote) | `./setup.sh --profile full` |
 | Assume yes (no prompt) | `./setup.sh --yes` |
 | Install AI tools | `./setup.sh --profile ai` |
 | Combine profiles | `./setup.sh --profile minimal --profile ai` |
+| Rex + its Tailscale device | `./setup.sh --profile minimal --profile remote` |
 | Dry run | `./setup.sh --dry-run` |
 | Install font | `./setup.sh --install-font` (also automatic for `full`) |
 | Check NVChad | `./setup.sh --check-nvchad` |
@@ -376,5 +377,7 @@ Use as `git <alias>`.
 | Update dry run | `./update.sh --dry-run` |
 | Update AI tools | `./update.sh --profile ai` |
 | Update full profile | `./update.sh --profile full` |
+| Re-sync Rex Tailscale drop-in | `./update.sh --profile remote` |
+| Rex Tailscale first sign-in | `rex server tailscale login` |
 | Reload zsh | `zfresh` or `efresh` |
 | Reload tmux | `tfresh` |

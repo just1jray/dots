@@ -251,3 +251,10 @@ if [[ -f "$HOME/.config/zsh/local.zsh" ]]; then
     # shellcheck source=/dev/null
     source "$HOME/.config/zsh/local.zsh"
 fi
+
+# Rex sets REX_BIN_DIR in its terminals. Keep it first in PATH so `rex`
+# matches the server. Must stay at the end, after every other PATH change,
+# including local.zsh.
+if [ -n "${REX_BIN_DIR:-}" ]; then
+    export PATH="$REX_BIN_DIR:$PATH"
+fi
