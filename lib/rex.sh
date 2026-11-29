@@ -348,20 +348,26 @@ install_rex_linux() {
     fi
 }
 
-# User rex.socket plus linger, as the login user. Root gets no personal server.
-# Returns 1 when there is no user rex.socket to configure.
-enable_rex_user_server() {
-    local user
-    user=$(id -un)
-
+# The personal server is a unit of the login user's systemd user manager.
+# Root gets no personal server.
+rex_user_manager_ready() {
     if [ "$(id -u)" -eq 0 ]; then
-        log_info "Rex: running as root; not enabling a personal server. Re-run setup as your user."
+        log_info "Rex: running as root; the personal server belongs to your user. Re-run as your user."
         return 1
     fi
     if ! command_exists systemctl || ! systemctl --user show-environment >/dev/null 2>&1; then
         log_info "Rex: no systemd user manager; skipping the persistent server. rex starts one on demand."
         return 1
     fi
+}
+
+# User rex.socket plus linger, as the login user.
+# Returns 1 when there is no user rex.socket to configure.
+enable_rex_user_server() {
+    local user
+    user=$(id -un)
+
+    rex_user_manager_ready || return 1
 
     if systemctl --user is-enabled rex.socket >/dev/null 2>&1; then
         log_info "Rex: user rex.socket already enabled."
@@ -430,12 +436,23 @@ DROPIN
     if [ -f "$dropin" ] && cmp -s "$tmp" "$dropin"; then
         rm -f "$tmp"
         log_info "Rex: Tailscale drop-in already up to date ($host)."
+        [ "${DRY_RUN:-false}" = true ] && return 0
         if [ "$(systemctl --user show rex.service --property=NeedDaemonReload --value 2>/dev/null)" = yes ] \
             && ! systemctl --user daemon-reload; then
             log_error "Rex: systemctl --user daemon-reload failed."
             record_failure "Rex Tailscale"
         fi
         rex_report_tailscale_login
+        return 0
+    fi
+
+    if [ "${DRY_RUN:-false}" = true ]; then
+        rm -f "$tmp"
+        if [ -e "$dropin" ]; then
+            log_info "Would back up $dropin and replace it ($flags), then run systemctl --user daemon-reload"
+        else
+            log_info "Would write $dropin ($flags), then run systemctl --user daemon-reload"
+        fi
         return 0
     fi
 
@@ -472,4 +489,26 @@ DROPIN
     log_info "  rex server tailscale login    (or the login URL in: rex --autostart=false server status --json)"
     log_info "  Then reach it at https://$host.<tailnet>.ts.net. See $REX_TAILSCALE_DOCS"
     rex_report_tailscale_login
+}
+
+# update.sh --profile remote: re-apply only the Tailscale drop-in. Never
+# touches apt or sudo, and never restarts the server.
+refresh_rex_remote() {
+    if [ "${DOTS_SKIP_REX:-0}" = 1 ]; then
+        log_info "Rex: skipped because DOTS_SKIP_REX=1."
+        return 0
+    fi
+    case "$(uname)" in
+        Darwin) check_rex_mac; return 0 ;;
+        Linux) ;;
+        *) log_info "Rex: nothing to update on $(uname)."; return 0 ;;
+    esac
+    # full implies remote, and setup skips Rex on hosts it can't serve (armhf,
+    # no apt), so a missing package is a hint, not a failure.
+    if [ ! -r "$REX_USER_UNIT" ]; then
+        log_warning "Rex: $REX_USER_UNIT not found, so Rex is not installed. Run ./setup.sh --profile remote to install it."
+        return 0
+    fi
+    rex_user_manager_ready || return 0
+    configure_rex_tailscale_linux
 }

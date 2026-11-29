@@ -27,8 +27,17 @@ assert_contains() {
     local needle=$1
     local file=$2
     local message=$3
-    if ! grep -F "$needle" "$file" >/dev/null; then
+    if ! grep -F -- "$needle" "$file" >/dev/null; then
         fail "$message (missing '$needle')"
+    fi
+}
+
+assert_not_contains() {
+    local needle=$1
+    local file=$2
+    local message=$3
+    if grep -F -- "$needle" "$file" >/dev/null; then
+        fail "$message (unexpected '$needle')"
     fi
 }
 
@@ -75,6 +84,27 @@ make_legacy_checkout() {
     : >"$root/setup.sh"
     : >"$root/zsh/zshrc"
     : >"$root/vim/vimrc"
+}
+
+# A Linux host named rose with Rex installed and a running user rex.service.
+# systemctl and apt calls are logged to $TOOL_LOG.
+fake_rex_host() {
+    unset DOTS_SKIP_REX XDG_CONFIG_HOME
+    TOOL_LOG="$CASE_ROOT/tools.log"
+    REX_USER_UNIT="$CASE_ROOT/rex.service"
+    REX_DROPIN="$HOME/.config/systemd/user/rex.service.d/tailscale.conf"
+    export TOOL_LOG REX_USER_UNIT
+    : >"$TOOL_LOG"
+    printf '%s\n' '[Service]' 'ExecStart=/usr/bin/rex server run --log-format text' >"$REX_USER_UNIT"
+    printf '%s\n' '#!/bin/bash' 'case "${1:-}" in -n) echo rose.lan ;; *) echo Linux ;; esac' \
+        >"$FAKE_BIN/uname"
+    printf '%s\n' '#!/bin/bash' 'case "${1:-}" in -un) echo jray ;; *) echo 1000 ;; esac' >"$FAKE_BIN/id"
+    printf '%s\n' '#!/bin/bash' 'printf "systemctl %s\n" "$*" >>"$TOOL_LOG"' 'exit 0' >"$FAKE_BIN/systemctl"
+    local tool
+    for tool in sudo apt-get; do
+        printf '%s\n' '#!/bin/bash' "printf '$tool %s\\n' \"\$*\" >>\"\$TOOL_LOG\"" >"$FAKE_BIN/$tool"
+    done
+    chmod +x "$FAKE_BIN/uname" "$FAKE_BIN/id" "$FAKE_BIN/systemctl" "$FAKE_BIN/sudo" "$FAKE_BIN/apt-get"
 }
 
 run_update() {
@@ -365,7 +395,7 @@ test_claude_profile_is_rejected() {
     run_update --profile claude
 
     assert_eq "1" "$UPDATE_STATUS" "legacy claude profile should be rejected"
-    assert_contains "Unknown profile: claude (valid: minimal, ai, full)" "$OUTPUT" \
+    assert_contains "Unknown profile: claude (valid: minimal, ai, full, remote)" "$OUTPUT" \
         "rejection should identify canonical profiles"
 }
 
@@ -523,6 +553,76 @@ test_unchanged_pull_does_not_reexec() {
         "an update that pulled nothing new should run once"
 }
 
+test_remote_profile_reapplies_dropin_idempotently() {
+    new_case remote-dropin
+    fake_rex_host
+
+    run_update --profile remote
+
+    assert_eq "0" "$UPDATE_STATUS" "the remote update should succeed"
+    assert_contains "ExecStart=/usr/bin/rex server run --log-format text --tailscale --tailscale-hostname rose-rex" \
+        "$REX_DROPIN" "the drop-in should add built-in Tailscale"
+    assert_contains "systemctl --user daemon-reload" "$TOOL_LOG" "the user manager should reload"
+    assert_not_contains "restart" "$TOOL_LOG" "a running server must not be restarted"
+    assert_not_contains "apt-get" "$TOOL_LOG" "update must not touch apt"
+    assert_not_contains "sudo" "$TOOL_LOG" "update must not need root"
+
+    : >"$TOOL_LOG"
+    run_update --profile remote
+
+    assert_eq "0" "$UPDATE_STATUS" "the second remote update should succeed"
+    assert_contains "Tailscale drop-in already up to date (rose-rex)" "$OUTPUT" "the rerun should be a no-op"
+    assert_not_contains "daemon-reload" "$TOOL_LOG" "an unchanged drop-in needs no reload"
+    local old
+    for old in "$REX_DROPIN".old_*; do
+        [ ! -e "$old" ] || fail "an unchanged drop-in must not be backed up"
+    done
+}
+
+test_remote_dry_run_changes_nothing() {
+    new_case remote-dry-run
+    fake_rex_host
+
+    run_update --dry-run --profile remote
+
+    assert_eq "0" "$UPDATE_STATUS" "the dry run should succeed"
+    assert_contains "Would write $REX_DROPIN" "$OUTPUT" "the dry run should say what it would write"
+    [ ! -e "$REX_DROPIN" ] || fail "a dry run must not write the drop-in"
+    assert_not_contains "daemon-reload" "$TOOL_LOG" "a dry run must not reload"
+}
+
+test_remote_without_rex_is_only_a_warning() {
+    new_case remote-no-rex
+    fake_rex_host
+    rm -f "$REX_USER_UNIT"
+
+    run_update --profile full
+
+    assert_eq "0" "$UPDATE_STATUS" "a full host where setup skipped Rex should still update cleanly"
+    assert_contains "Run ./setup.sh --profile remote to install it" "$OUTPUT" "the fix should be printed"
+    [ ! -e "$REX_DROPIN" ] || fail "no drop-in without Rex"
+}
+
+test_full_update_includes_remote() {
+    new_case remote-full
+    fake_rex_host
+
+    run_update --profile full
+
+    assert_contains "--tailscale-hostname rose-rex" "$REX_DROPIN" "full should re-apply the drop-in"
+}
+
+test_minimal_update_skips_rex() {
+    new_case remote-minimal
+    fake_rex_host
+
+    run_update --profile minimal
+
+    assert_eq "0" "$UPDATE_STATUS" "the minimal update should succeed"
+    [ ! -e "$REX_DROPIN" ] || fail "minimal must not write the drop-in"
+    assert_not_contains "systemctl" "$TOOL_LOG" "minimal must not touch systemd"
+}
+
 tests=(
     test_unrelated_symlink_is_preserved
     test_old_checkout_is_detected_and_relinked
@@ -551,6 +651,11 @@ tests=(
     test_invalid_settings_json_is_a_relink_failure
     test_pull_that_changes_updater_reexecs_once
     test_unchanged_pull_does_not_reexec
+    test_remote_profile_reapplies_dropin_idempotently
+    test_remote_dry_run_changes_nothing
+    test_remote_without_rex_is_only_a_warning
+    test_full_update_includes_remote
+    test_minimal_update_skips_rex
 )
 
 for test_name in "${tests[@]}"; do
