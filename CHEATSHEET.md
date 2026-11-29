@@ -377,7 +377,7 @@ Use as `git <alias>`.
 | Update dry run | `./update.sh --dry-run` |
 | Update AI tools | `./update.sh --profile ai` |
 | Update full profile | `./update.sh --profile full` |
-| Re-apply Rex Tailscale drop-in | `./update.sh --profile remote` |
+| Re-sync Rex Tailscale drop-in | `./update.sh --profile remote` |
 | Rex Tailscale first sign-in | `rex server tailscale login` |
 | Reload zsh | `zfresh` or `efresh` |
 | Reload tmux | `tfresh` |

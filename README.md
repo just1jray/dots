@@ -139,7 +139,7 @@ clone no longer has the file; it is reported instead.
 | `minimal` | Zinit |
 | `full` | Zinit, TPM, and Neovim (Lazy) |
 | `ai` | none |
-| `remote` | none; re-applies Rex's Tailscale drop-in (also part of `full`) |
+| `remote` | none; re-syncs Rex's Tailscale drop-in if dots wrote one (also part of `full`) |
 
 `minimal` does not refresh TPM or Neovim. The script never reads from the terminal, so a non-TTY run cannot hang on a prompt. If no profile is linked yet, update assumes `minimal` (the setup default).
 
@@ -150,7 +150,7 @@ clone no longer has the file; it is reported instead.
 ./update.sh --profile remote
 ```
 
-`remote` has no symlinks, so a plain `./update.sh` finds it only through `full`; on a `minimal` host with Rex, pass `--profile remote`. It rewrites `~/.config/systemd/user/rex.service.d/tailscale.conf` only when it differs and then runs `systemctl --user daemon-reload`. It never installs Rex, touches apt, or restarts a running server. `apt upgrade` upgrades Rex itself.
+`remote` has no symlinks, so a plain `./update.sh` finds it only through `full`; on a `minimal` host with Rex, pass `--profile remote`. Update never adds Tailscale on its own: it only re-syncs a `~/.config/systemd/user/rex.service.d/tailscale.conf` that setup wrote, keeping its device name and allow flag, and only when the result differs (for example after the package's `ExecStart` changes). Then it runs `systemctl --user daemon-reload`. With no drop-in (setup ran with `DOTS_REX_TAILSCALE=0`) or a hand-written one, it prints a hint and changes nothing. It never installs Rex, touches apt, or restarts a running server, and a stopped server stays stopped. `apt upgrade` upgrades Rex itself.
 
 Exit status is `0` only when every step succeeded. A failed `git pull`, plugin
 refresh, or relink is reported at the end and exits `1`, but the remaining
@@ -235,7 +235,7 @@ Customize Neovim by editing files in `nvim/lua/`. Plugin versions are per machin
 ./setup.sh --profile minimal --profile remote    # a lean host you still want to reach
 ```
 
-`remote` is its own profile because it does more than add config: it runs a long-lived server and puts the machine on the tailnet. Re-running setup is safe. `./update.sh --profile remote` (or `full`) re-applies the Tailscale drop-in, and `apt upgrade` upgrades Rex. Set `DOTS_SKIP_REX=1` to skip Rex on a machine, including under `full`.
+`remote` is its own profile because it does more than add config: it runs a long-lived server and puts the machine on the tailnet. Re-running setup is safe. `./update.sh --profile remote` (or `full`) re-syncs the Tailscale drop-in setup wrote, and `apt upgrade` upgrades Rex. Set `DOTS_SKIP_REX=1` to skip Rex on a machine, including under `full`.
 
 **🐧 Linux (Debian, Ubuntu, Raspberry Pi OS; amd64 and arm64).** Setup does what the official `install.sh` does for apt, as separate steps you can read in `lib/rex.sh`:
 
@@ -243,20 +243,22 @@ Customize Neovim by editing files in `nvim/lua/`. Plugin versions are per machin
 2. Writes `/etc/apt/sources.list.d/rex.sources` for the `stable` channel. Rex has no stable release yet, so until it does setup uses `preview` and says so. Once stable ships, the next setup run switches to it, and a machine on stable never goes back to preview.
 3. Writes `/etc/apt/preferences.d/rex`. Debian and Ubuntu ship an unrelated Perl tool also called `rex`, (R)?ex; the pin makes apt take Rex from Superlogical and never install the other one.
 4. Runs `apt-get update` and `apt-get install rex`, after checking apt's candidate comes from Superlogical's repo. Later upgrades come with normal `apt upgrade`.
-5. Enables the personal server for your user: `systemctl --user enable --now rex.socket`, which starts the user `rex.service` on first connect, and `loginctl enable-linger $USER` so it keeps running after you log out. The server listens on its local unix socket (`/run/user/<uid>/rex`).
-6. Writes the user drop-in `~/.config/systemd/user/rex.service.d/tailscale.conf`, which repeats the package's `ExecStart` with `--tailscale --tailscale-hostname <short hostname>-rex` added (`rose-rex`, `poke-rex`), then runs `systemctl --user daemon-reload`. A running server is not restarted, because that ends the programs in its terminals; setup says to run `systemctl --user restart rex.service` when that's fine. A different existing drop-in is backed up to `tailscale.conf.old_<date>` first.
+5. Enables the personal server for your user: `systemctl --user enable --now rex.socket`, which starts the user `rex.service` on first connect, and `loginctl enable-linger $USER` so it keeps running after you log out. A host that already runs `rex.service` directly (the unit's documented alternative to the socket) is left that way. The server listens on its local unix socket, `/run/user/<uid>/rex/server.sock`.
+6. Writes the user drop-in `~/.config/systemd/user/rex.service.d/tailscale.conf`, which repeats the package's `ExecStart` with `--tailscale --tailscale-hostname <short hostname>-rex` added (`rose-rex`, `poke-rex`), then runs `systemctl --user daemon-reload`. A running server is not restarted, because that ends the programs in its terminals; setup says to run `systemctl --user restart rex.service` when that's fine. The file starts with a `# Written by dots` header. Setup overwrites its own file in place and backs up anything else (a hand-written `tailscale.conf`) to `tailscale.conf.old_<date>` first. It warns when another `rex.service.d/*.conf`, such as `systemctl --user edit`'s `override.conf`, also sets `ExecStart`, since one of them loses its flags.
 
-Other architectures (such as 32-bit `armhf`) and non-apt systems are skipped with a message. Steps 5 and 6 need a systemd user manager and are skipped when setup runs as root; run setup as your own user. Root and sudo are needed for steps 1 to 4; without a terminal, sudo must not ask for a password.
+Other architectures (such as 32-bit `armhf`) and non-apt systems are skipped with a message. Steps 5 and 6 need your systemd user manager. Setup finds it through `/run/user/<uid>` when `XDG_RUNTIME_DIR` is unset (as under `sudo -iu`, `su`, or cron); if it still can't reach one, it warns and exits `1`. As root it warns and skips them; run setup as your own user. Root and sudo are needed for steps 1 to 4; without a terminal, sudo must not ask for a password.
 
 **🌐 Tailscale.** This is Rex's [built-in Tailscale](https://www.superlogical.com/rex/docs/linux/remote-access.md#built-in-tailscale): each server is its own tailnet device, `<host>-rex`, reached at `https://<host>-rex.<tailnet>.ts.net`, and the machine doesn't need `tailscaled`. It doesn't use `tailscale serve`, whose `:443` is already taken on some hosts (Grafana on rose). Only the Tailscale user who owns the device can connect. The tailnet needs MagicDNS and HTTPS certificates.
 
-The first sign-in is interactive and nothing is stored in this repo. Once the server runs with the flags, run `rex server tailscale login` and open the link (it's also in `rex --autostart=false server status --json`). Setup prints the link when a running server is waiting for one. The server keeps its login after that.
+The first sign-in is interactive and nothing is stored in this repo. Once the server runs with the flags, run `rex server tailscale login` and open the link (it's also in `rex --autostart=false server status --json`). Setup and update print the link when a running server is waiting for one. They never ask a stopped server, because connecting to `rex.socket` would start it. The server keeps its login after that.
 
 | Variable | Effect |
 | --- | --- |
-| `DOTS_REX_TAILSCALE=0` | Install Rex but skip Tailscale. An existing drop-in is left alone |
+| `DOTS_REX_TAILSCALE=0` | Install Rex but skip Tailscale. An existing drop-in is left alone, and update won't add one |
 | `DOTS_REX_TAILSCALE_HOSTNAME=name` | Device name instead of `<short hostname>-rex` |
-| `DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS=1` | Adds `--tailscale-allow-tailnet-members`: anyone your tailnet ACLs allow, not only you. Off by default |
+| `DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS=1` | Adds `--tailscale-allow-tailnet-members`: anyone your tailnet ACLs allow, not only you. Off by default; `=0` turns it off again |
+
+The device name and allow flag stick: later setup and update runs keep what the drop-in already has until you set one of these variables.
 
 **🍎 macOS: manual step.** Install Rex for Mac yourself. It runs its own server, so there is no launchd or systemd unit to manage. It has no Homebrew cask and no scripted installer, so setup only checks for `Rex.app` and prints a reminder when it's missing:
 
