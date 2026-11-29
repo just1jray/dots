@@ -6,6 +6,8 @@ set -euo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 JQ_BIN=$(command -v jq)
+# Optional: the zshrc cases skip where zsh is absent (macOS CI always has it).
+ZSH_BIN=$(command -v zsh || true)
 TEST_ROOT=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$TEST_ROOT"' EXIT
 
@@ -451,6 +453,70 @@ test_rerun_leaves_correct_links_alone() {
     assert_not_contains "Linked: " "$OUTPUT" "correct links must not be relinked"
 }
 
+test_setup_leaves_local_zsh_alone() {
+    new_case local-zsh
+    fake_minimal_commands
+    mkdir -p "$HOME/.config/zsh"
+    printf '%s\n' 'export DOTS_LOCAL_MARKER=1' >"$HOME/.config/zsh/local.zsh"
+
+    run_setup --profile minimal --skip-plugins
+    assert_eq "0" "$SETUP_STATUS" "setup should succeed"
+    run_setup --profile minimal --skip-plugins
+    assert_eq "0" "$SETUP_STATUS" "setup rerun should succeed"
+
+    [ ! -L "$HOME/.config/zsh/local.zsh" ] || fail "local.zsh must not become a managed link"
+    assert_eq "export DOTS_LOCAL_MARKER=1" "$(cat "$HOME/.config/zsh/local.zsh")" \
+        "setup must not rewrite the machine-local zsh file"
+    local backup
+    for backup in "$HOME"/.config/zsh/local.zsh.*; do
+        [ ! -e "$backup" ] || fail "setup must not back up local.zsh: $backup"
+    done
+}
+
+# Runs the zshrc block that loads local.zsh, from its comment to its closing fi.
+run_zshrc_local_block() {
+    local block
+    block=$(sed -n '/^# Machine-local additions/,/^fi$/p' "$REPO_ROOT/zsh/zshrc")
+    [ -n "$block" ] || fail "zshrc should have a machine-local block"
+    set +e
+    HOME="$CASE_ROOT/home" "$ZSH_BIN" -f -c "$block" >"$OUTPUT" 2>&1
+    ZSH_STATUS=$?
+    set -e
+}
+
+test_zshrc_sources_local_zsh() {
+    if [ -z "$ZSH_BIN" ]; then
+        printf '# skip test_zshrc_sources_local_zsh: zsh not installed\n' >&2
+        return 0
+    fi
+    new_case zshrc-local
+
+    run_zshrc_local_block
+    assert_eq "0" "$ZSH_STATUS" \
+        "a missing local.zsh must leave status 0, or the first prompt shows an error"
+    assert_eq "" "$(cat "$OUTPUT")" "a missing local.zsh must be silent"
+
+    mkdir -p "$HOME/.config/zsh"
+    printf '%s\n' 'print -r -- "local loaded"' >"$HOME/.config/zsh/local.zsh"
+    run_zshrc_local_block
+    assert_eq "0" "$ZSH_STATUS" "sourcing local.zsh should succeed"
+    assert_eq "local loaded" "$(cat "$OUTPUT")" "local.zsh should be sourced"
+}
+
+test_zshrc_sources_local_zsh_after_prompt_and_plugins() {
+    local zshrc="$REPO_ROOT/zsh/zshrc" local_line other other_line
+    local_line=$(grep -n -F 'source "$HOME/.config/zsh/local.zsh"' "$zshrc" | tail -1)
+    local_line=${local_line%%:*}
+    [ -n "$local_line" ] || fail "zshrc should source local.zsh"
+    for other in 'starship init zsh' 'zinit light' 'zicompinit' '.config/op/plugins.sh'; do
+        other_line=$(grep -n -F "$other" "$zshrc" | tail -1)
+        other_line=${other_line%%:*}
+        [ -n "$other_line" ] || fail "zshrc should contain '$other'"
+        [ "$local_line" -gt "$other_line" ] \
+            || fail "local.zsh must be sourced after '$other' so its settings win"
+    done
+}
+
 test_foreign_symlink_is_backed_up() {
     new_case foreign-link
     fake_minimal_commands
@@ -712,6 +778,9 @@ tests=(
     test_setup_from_another_cwd_links_this_clone
     test_missing_source_is_a_failure
     test_rerun_leaves_correct_links_alone
+    test_setup_leaves_local_zsh_alone
+    test_zshrc_sources_local_zsh
+    test_zshrc_sources_local_zsh_after_prompt_and_plugins
     test_foreign_symlink_is_backed_up
     test_managed_symlink_from_old_checkout_is_replaced
     test_present_packages_skip_apt

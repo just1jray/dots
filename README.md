@@ -188,6 +188,8 @@ Work tools in `zsh/profile-work` (GAM, Tailscale Jamf) are not sourced on every 
 export DOTS_LOAD_WORK=1
 ```
 
+Anything else that is specific to one machine (company setup scripts, gcloud, extra aliases) goes in `~/.config/zsh/local.zsh`. The zshrc sources it near the end, after the plugins and the prompt, so its settings win. It is a plain file outside the repo. `~/.zshrc` is a symlink to the tracked `zsh/zshrc`, so when an installer appends to `~/.zshrc`, move those lines into `local.zsh`. Only interactive shells read it: a PATH entry that scripts or `ssh host cmd` also need goes in `zsh/zshenv` (`add_to_path` skips directories that don't exist). Git-specific overrides (identity, credential helpers, `maintenance.repo`) go in `~/.gitconfig.local`.
+
 ### 🌟 Starship Prompt
 
 Edit `starship/starship.toml` to customize your prompt. The palette is Catppuccin Mocha on macOS and Linux. `STARSHIP_CONFIG` points at `~/.config/starship.toml` and is not unset on Linux.

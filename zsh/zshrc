@@ -242,3 +242,12 @@ fi
 
 # 1Password CLI shell plugins
 [[ -f "$HOME/.config/op/plugins.sh" ]] && source "$HOME/.config/op/plugins.sh"
+
+# Machine-local additions (untracked). Put installer-added lines here, such as
+# gcloud or company setup, instead of letting them append to this file.
+# An `if`, not `[[ ]] &&`: a missing file must not leave $? at 1 for the
+# first prompt.
+if [[ -f "$HOME/.config/zsh/local.zsh" ]]; then
+    # shellcheck source=/dev/null
+    source "$HOME/.config/zsh/local.zsh"
+fi
