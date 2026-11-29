@@ -18,7 +18,7 @@ Used across various platforms for various things.
 - 🚀 **Modern tooling** with Starship prompt, Zinit plugin manager, and NVChad
 - ⌨️ **Vi mode** keybindings in zsh for modal editing
 - 🐂 **[herdr](https://herdr.dev)** as the daily agent/terminal workspace (Brewfile); tmux config remains for `full` when you still want it
-- 🦖 **[Rex](https://www.superlogical.com/rex/docs/installation)** terminal multiplexer (closed beta) on every machine: the server from Superlogical's apt repo on Linux, Rex for Mac by hand on macOS
+- 🦖 **[Rex](https://www.superlogical.com/rex/docs/installation)** terminal multiplexer (closed beta) with its own Tailscale device, opt-in through the `remote` profile
 - 📋 **[eza](https://github.com/eza-community/eza)**-backed `ll` / `la` / jump+list aliases (`dev`, `src`, `dots`) with icons when installed
 - 🤖 **Claude Code configuration** with custom skills and git safety hooks
 
@@ -38,7 +38,7 @@ Used across various platforms for various things.
 - 🌟 **[Starship](https://starship.rs/)** - Fast, customizable cross-shell prompt
 - 📝 **[Neovim](https://neovim.io/)** - Modern vim with [NVChad](https://nvchad.com/) configuration
 - 🐂 **[herdr](https://herdr.dev)** - Terminal workspace manager for AI coding agents (preferred over tmux day-to-day)
-- 🦖 **[Rex](https://www.superlogical.com/rex/docs/installation)** - Superlogical's terminal multiplexer. Installed by the `minimal` profile on Linux; see [Rex](#-rex)
+- 🦖 **[Rex](https://www.superlogical.com/rex/docs/installation)** - Superlogical's terminal multiplexer. Installed by the opt-in `remote` profile; see [Rex](#-rex)
 - 📋 **[eza](https://github.com/eza-community/eza)** - Modern `ls` with colors, icons, and git status (`ll` / `la` / `lt`)
 - 🔍 **[fzf](https://github.com/junegunn/fzf)** - Fuzzy finder for command history and file search
 - 📂 **[zoxide](https://github.com/ajeetdsouza/zoxide)** - Smarter cd command
@@ -101,9 +101,10 @@ Options:
   -p, --profile <name>    Install a specific profile (repeatable, stackable)
 
 Profiles:
-  minimal   Shell essentials: zsh, starship, git, ghostty, rex (default)
+  minimal   Shell essentials: zsh, starship, git, ghostty (default)
   ai        AI tools: Claude Code config, agent skills, Cursor CLI
   full      Everything: minimal plus vim, tmux, Neovim, opencode, and a Nerd Font
+  remote    Remote access: Rex and its own Tailscale device. Never implied by full
 
 `minimal` installs zsh, git, and Starship. `full` also installs Neovim, tmux, and JetBrains Mono Nerd Font. pyenv, nvm, Bun, Claude, and Ghostty stay optional. macOS uses Homebrew (Apple Silicon or Intel). Linux uses apt (as root, or through `sudo`; a non-terminal run needs passwordless `sudo`), or Linuxbrew only when `--brew` is passed. Starship is not in Debian or Ubuntu repositories, so setup installs it with the official installer into `~/.local/bin`.
 
@@ -158,7 +159,7 @@ The `dots` shortcut jumps to the linked clone. It uses `~/Developer/src/dots` on
 
 0. 📦 **Installs profile packages**. `minimal`: zsh, git, Starship. `full`: also Neovim, tmux, and a Nerd Font. macOS uses Homebrew. Linux uses apt, or Linuxbrew only with `--brew`.
 1. 🍺 **Installs Homebrew packages** from `Brewfile` (only with `--brew`)
-2. 🦖 **Installs Rex** for `minimal` and `full`. See [Rex](#-rex)
+2. 🦖 **Installs Rex and its Tailscale device** for `remote` only. See [Rex](#-rex)
 3. 📁 **Creates necessary directories** for configs and plugins
 4. 💾 **Backs up existing configs** (unless `--force` is used)
 5. 🔗 **Symlinks config files** to proper locations:
@@ -223,7 +224,13 @@ Customize Neovim by editing files in `nvim/lua/`. Plugin versions are per machin
 
 ### 🦖 Rex
 
-[Rex](https://www.superlogical.com/rex/docs/installation) is in closed beta. `./setup.sh` installs it with the `minimal` profile (and so `full`). Re-running setup is safe. Set `DOTS_SKIP_REX=1` to skip it on a machine.
+[Rex](https://www.superlogical.com/rex/docs/installation) is in closed beta. `./setup.sh` installs it only with the `remote` profile, for machines you want to reach from elsewhere (the Pis, ghost):
+
+```bash
+./setup.sh --profile full --profile remote      # or --profile minimal --profile remote
+```
+
+`remote` is separate because it does more than add config: it runs a long-lived server and puts the machine on the tailnet. `full` means every config, not every network exposure, so it never implies `remote`. Re-running setup is safe. `update.sh` doesn't touch Rex; `apt upgrade` upgrades it, and re-running `./setup.sh --profile remote` re-applies the drop-in. Set `DOTS_SKIP_REX=1` to skip Rex on a machine.
 
 **🐧 Linux (Debian, Ubuntu, Raspberry Pi OS; amd64 and arm64).** Setup does what the official `install.sh` does for apt, as separate steps you can read in `lib/rex.sh`:
 
@@ -231,14 +238,26 @@ Customize Neovim by editing files in `nvim/lua/`. Plugin versions are per machin
 2. Writes `/etc/apt/sources.list.d/rex.sources` for the `stable` channel. Rex has no stable release yet, so until it does setup uses `preview` and says so. Once stable ships, the next setup run switches to it, and a machine on stable never goes back to preview.
 3. Writes `/etc/apt/preferences.d/rex`. Debian and Ubuntu ship an unrelated Perl tool also called `rex`, (R)?ex; the pin makes apt take Rex from Superlogical and never install the other one.
 4. Runs `apt-get update` and `apt-get install rex`, after checking apt's candidate comes from Superlogical's repo. Later upgrades come with normal `apt upgrade`.
-5. Enables the personal server for your user: `systemctl --user enable --now rex.socket`, which starts the user `rex.service` on first connect, and `loginctl enable-linger $USER` so it keeps running after you log out. The server listens only on its local unix socket (`/run/user/<uid>/rex`). No network listeners, no Tailscale.
+5. Enables the personal server for your user: `systemctl --user enable --now rex.socket`, which starts the user `rex.service` on first connect, and `loginctl enable-linger $USER` so it keeps running after you log out. The server listens on its local unix socket (`/run/user/<uid>/rex`).
+6. Writes the user drop-in `~/.config/systemd/user/rex.service.d/tailscale.conf`, which repeats the package's `ExecStart` with `--tailscale --tailscale-hostname <short hostname>-rex` added (`rose-rex`, `poke-rex`), then runs `systemctl --user daemon-reload`. A running server is not restarted, because that ends the programs in its terminals; setup says to run `systemctl --user restart rex.service` when that's fine. A different existing drop-in is backed up to `tailscale.conf.old_<date>` first.
 
-Other architectures (such as 32-bit `armhf`) and non-apt systems are skipped with a message. Step 5 needs a systemd user manager and is skipped when setup runs as root; run setup as your own user. Root and sudo are needed for steps 1 to 4; without a terminal, sudo must not ask for a password.
+Other architectures (such as 32-bit `armhf`) and non-apt systems are skipped with a message. Steps 5 and 6 need a systemd user manager and are skipped when setup runs as root; run setup as your own user. Root and sudo are needed for steps 1 to 4; without a terminal, sudo must not ask for a password.
 
-**🍎 macOS: manual step.** Install Rex for Mac yourself. It runs its own server, so there is nothing else to set up. It has no Homebrew cask and no scripted installer, so setup only checks for `Rex.app` and prints a reminder when it's missing:
+**🌐 Tailscale.** This is Rex's [built-in Tailscale](https://www.superlogical.com/rex/docs/linux/remote-access.md#built-in-tailscale): each server is its own tailnet device, `<host>-rex`, reached at `https://<host>-rex.<tailnet>.ts.net`, and the machine doesn't need `tailscaled`. It doesn't use `tailscale serve`, whose `:443` is already taken on some hosts (Grafana on rose). Only the Tailscale user who owns the device can connect. The tailnet needs MagicDNS and HTTPS certificates.
+
+The first sign-in is interactive and nothing is stored in this repo. Once the server runs with the flags, run `rex server tailscale login` and open the link (it's also in `rex --autostart=false server status --json`). Setup prints the link when a running server is waiting for one. The server keeps its login after that.
+
+| Variable | Effect |
+| --- | --- |
+| `DOTS_REX_TAILSCALE=0` | Install Rex but skip Tailscale. An existing drop-in is left alone |
+| `DOTS_REX_TAILSCALE_HOSTNAME=name` | Device name instead of `<short hostname>-rex` |
+| `DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS=1` | Adds `--tailscale-allow-tailnet-members`: anyone your tailnet ACLs allow, not only you. Off by default |
+
+**🍎 macOS: manual step.** Install Rex for Mac yourself. It runs its own server, so there is no launchd or systemd unit to manage. It has no Homebrew cask and no scripted installer, so setup only checks for `Rex.app` and prints a reminder when it's missing:
 
 1. Sign in to the [Rex docs](https://www.superlogical.com/rex/docs/installation) with Discord (beta testers) and download Rex for Mac.
 2. Move `Rex.app` to `/Applications` and open it.
+3. For Tailscale, open **Settings > Server > Tailscale**: turn on **Serve over Tailscale**, set **Preferred Hostname** to `<host>-rex` (ghost uses `ghost-rex`), keep **Limit access to your Tailscale account** on, and sign in. Setup prints these steps with the name filled in. The app saves these settings; `rex server tailscale on` would last only until the server restarts. The CLI inside the app is `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`.
 
 **🐚 Shell.** Rex puts its own `rex` first in `PATH` and sets `REX_BIN_DIR` in its terminals. The end of `zsh/zshrc` puts `REX_BIN_DIR` back at the front, so `rex` always matches the server.
 
