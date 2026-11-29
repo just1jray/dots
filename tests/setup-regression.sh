@@ -128,8 +128,12 @@ fake_rex_linux() {
     REX_USER_UNIT="$CASE_ROOT/rex.service"
     REX_DROPIN="$HOME/.config/systemd/user/rex.service.d/tailscale.conf"
     export REX_APT_ETC REX_USER_UNIT
+    REX_RUN_USER_BASE="$CASE_ROOT/run"
+    export REX_RUN_USER_BASE
     unset XDG_CONFIG_HOME
-    printf '%s\n' '[Service]' 'Type=notify' 'ExecStart=/usr/bin/rex server run --log-format text' \
+    # Not REX_DEFAULT_EXEC_START, so the tests show the unit is really parsed.
+    printf '%s\n' '[Service]' 'Type=notify' '#   ExecStart=/usr/bin/rex server run --block-dir x' \
+        'ExecStart=/usr/bin/rex server run --log-format text --max-sessions 9' \
         >"$REX_USER_UNIT"
     write_fake uname 'case "${1:-}" in -n) echo rose.lan ;; *) echo Linux ;; esac'
     write_fake id \
@@ -153,7 +157,7 @@ fake_rex_linux() {
         'esac'
     write_fake systemctl \
         'printf "systemctl %s\n" "$*" >>"$TOOL_LOG"' \
-        'case "$*" in *is-enabled*) exit 1 ;; esac' \
+        'case "$*" in *is-enabled*) exit 1 ;; *is-active*) exit 3 ;; esac' \
         'exit 0'
     write_fake loginctl \
         'printf "loginctl %s\n" "$*" >>"$TOOL_LOG"' \
@@ -819,7 +823,7 @@ test_rex_linux_falls_back_to_preview_and_persists() {
     assert_contains "systemctl --user enable --now rex.socket" "$TOOL_LOG" \
         "the user socket should be enabled"
     assert_contains "loginctl enable-linger jray" "$TOOL_LOG" "linger should be turned on"
-    assert_contains "ExecStart=/usr/bin/rex server run --log-format text --tailscale --tailscale-hostname rose-rex" \
+    assert_contains "ExecStart=/usr/bin/rex server run --log-format text --max-sessions 9 --tailscale --tailscale-hostname rose-rex" \
         "$REX_DROPIN" "the drop-in should add built-in Tailscale named after the short hostname"
     assert_contains "ExecStart=" "$REX_DROPIN" "the drop-in should clear the packaged ExecStart"
     assert_not_contains "allow-tailnet-members" "$REX_DROPIN" "only the owner may connect by default"
@@ -998,6 +1002,136 @@ test_rex_tailscale_options() {
     [ ! -e "$REX_DROPIN" ] || fail "an invalid name must not be written"
 }
 
+test_rex_no_user_manager_is_a_failure() {
+    new_case rex-no-manager
+    fake_minimal_commands
+    fake_rex_linux missing
+    unset XDG_RUNTIME_DIR
+    write_fake systemctl \
+        'printf "systemctl %s\n" "$*" >>"$TOOL_LOG"' \
+        'case "$*" in *show-environment*) exit 1 ;; esac' \
+        'exit 0'
+
+    run_setup --profile minimal --profile remote --skip-plugins
+
+    assert_eq "1" "$SETUP_STATUS" "remote with no user manager must not report success"
+    assert_contains "no systemd user manager reachable" "$OUTPUT" "the cause should be a warning"
+    assert_contains "Setup finished with failures: Rex server" "$OUTPUT" "the summary should name it"
+    [ ! -e "$REX_DROPIN" ] || fail "no drop-in without a user manager"
+}
+
+test_rex_finds_user_manager_through_run_user() {
+    new_case rex-run-user
+    fake_minimal_commands
+    fake_rex_linux missing
+    unset XDG_RUNTIME_DIR
+    mkdir -p "$REX_RUN_USER_BASE/1000"
+    : >"$REX_RUN_USER_BASE/1000/bus"
+    write_fake systemctl \
+        'printf "systemctl %s\n" "$*" >>"$TOOL_LOG"' \
+        'case "$*" in *show-environment*) [ "${XDG_RUNTIME_DIR:-}" = "$REX_RUN_USER_BASE/1000" ] || exit 1 ;; esac' \
+        'case "$*" in *is-enabled*) exit 1 ;; esac' \
+        'exit 0'
+
+    run_setup --profile minimal --profile remote --skip-plugins
+
+    assert_eq "0" "$SETUP_STATUS" "the manager should be found through /run/user/<uid>/bus"
+    assert_contains "--tailscale-hostname rose-rex" "$REX_DROPIN" "the drop-in should be written"
+}
+
+test_rex_service_run_directly_is_set_up() {
+    new_case rex-service-direct
+    fake_minimal_commands
+    fake_rex_linux missing
+    write_fake systemctl \
+        'printf "systemctl %s\n" "$*" >>"$TOOL_LOG"' \
+        'case "$*" in' \
+        '  *"is-enabled rex.socket"*) exit 1 ;;' \
+        '  *"is-enabled rex.service"*) exit 0 ;;' \
+        '  *"enable --now rex.socket"*) exit 1 ;;' \
+        'esac' \
+        'exit 0'
+    mkdir -p "$(dirname "$REX_DROPIN")"
+    printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=/usr/bin/rex server run --block-dir x' \
+        >"$(dirname "$REX_DROPIN")/override.conf"
+
+    run_setup --profile minimal --profile remote --skip-plugins
+
+    assert_eq "0" "$SETUP_STATUS" "a directly enabled rex.service is already set up"
+    assert_not_contains "enable --now rex.socket" "$TOOL_LOG" "the socket must not be forced on"
+    assert_contains "--tailscale-hostname rose-rex" "$REX_DROPIN" "Tailscale should still be configured"
+    assert_contains "override.conf also sets ExecStart" "$OUTPUT" "a competing ExecStart should be warned about"
+}
+
+test_rex_own_dropin_is_rewritten_in_place_and_keeps_choices() {
+    new_case rex-own-dropin
+    fake_minimal_commands
+    fake_rex_linux missing
+
+    DOTS_REX_TAILSCALE_HOSTNAME=pi-custom DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS=1 \
+        run_setup --profile minimal --profile remote --skip-plugins
+    assert_eq "0" "$SETUP_STATUS" "first run should succeed"
+    printf '%s\n' '[Service]' 'ExecStart=/usr/bin/rex server run --log-format json' >"$REX_USER_UNIT"
+
+    run_setup --profile minimal --profile remote --skip-plugins
+
+    assert_eq "0" "$SETUP_STATUS" "rerun should succeed"
+    assert_contains "ExecStart=/usr/bin/rex server run --log-format json --tailscale --tailscale-hostname pi-custom --tailscale-allow-tailnet-members" \
+        "$REX_DROPIN" "a new package ExecStart should be picked up with the earlier choices kept"
+
+    DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS=0 run_setup --profile minimal --profile remote --skip-plugins
+    assert_not_contains "allow-tailnet-members" "$REX_DROPIN" "=0 should turn the allow flag off"
+    assert_contains "--tailscale-hostname pi-custom" "$REX_DROPIN" "the custom name should stay"
+
+    local old
+    for old in "$REX_DROPIN".old_*; do
+        [ ! -e "$old" ] || fail "dots' own drop-in must be overwritten in place, not backed up"
+    done
+}
+
+test_rex_probe_does_not_start_a_stopped_server() {
+    new_case rex-probe
+    fake_minimal_commands
+    fake_rex_linux missing
+    write_fake rex 'printf "rex %s\n" "$*" >>"$TOOL_LOG"' \
+        'echo "{\"login_url\": \"https://login.tailscale.com/a/abc123\"}"'
+    write_fake systemctl \
+        'printf "systemctl %s\n" "$*" >>"$TOOL_LOG"' \
+        'case "$*" in *is-enabled*) exit 1 ;; *is-active*) exit 3 ;; esac' \
+        'exit 0'
+
+    run_setup --profile minimal --profile remote --skip-plugins
+    run_setup --profile minimal --profile remote --skip-plugins
+
+    assert_eq "0" "$SETUP_STATUS" "setup should succeed with the server stopped"
+    assert_not_contains "rex --autostart=false" "$TOOL_LOG" "a stopped server must not be probed (that starts it)"
+
+    write_fake systemctl \
+        'printf "systemctl %s\n" "$*" >>"$TOOL_LOG"' \
+        'case "$*" in *is-enabled*) exit 1 ;; esac' \
+        'exit 0'
+    run_setup --profile minimal --profile remote --skip-plugins
+
+    assert_contains "rex --autostart=false server status --json" "$TOOL_LOG" "a running server should be asked"
+    assert_contains "Open: https://login.tailscale.com/a/abc123" "$OUTPUT" "its sign-in link should be printed"
+}
+
+test_rex_dry_run_with_remote_changes_nothing() {
+    new_case rex-dry-run
+    fake_minimal_commands
+    fake_rex_linux missing
+
+    run_setup --dry-run --profile remote
+
+    assert_eq "0" "$SETUP_STATUS" "the dry run should succeed"
+    assert_contains "Would write $REX_DROPIN to add Rex's built-in Tailscale (rose-rex)" "$OUTPUT" \
+        "the dry run should name the drop-in and device"
+    [ ! -e "$REX_DROPIN" ] || fail "a dry run must not write the drop-in"
+    [ ! -e "$REX_APT_ETC" ] || fail "a dry run must not write apt files"
+    assert_not_contains "systemctl" "$TOOL_LOG" "a dry run must not call systemctl"
+    assert_not_contains "curl" "$TOOL_LOG" "a dry run must not download"
+}
+
 tests=(
     test_rex_linux_falls_back_to_preview_and_persists
     test_rex_rerun_changes_nothing
@@ -1009,6 +1143,12 @@ tests=(
     test_rex_is_not_in_minimal
     test_full_profile_includes_remote
     test_remote_profile_on_its_own
+    test_rex_no_user_manager_is_a_failure
+    test_rex_finds_user_manager_through_run_user
+    test_rex_service_run_directly_is_set_up
+    test_rex_own_dropin_is_rewritten_in_place_and_keeps_choices
+    test_rex_probe_does_not_start_a_stopped_server
+    test_rex_dry_run_with_remote_changes_nothing
     test_rex_tailscale_replaces_a_hand_written_dropin
     test_rex_tailscale_options
     test_font_counter_survives_set_e

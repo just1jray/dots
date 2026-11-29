@@ -86,16 +86,23 @@ make_legacy_checkout() {
     : >"$root/vim/vimrc"
 }
 
-# A Linux host named rose with Rex installed and a running user rex.service.
-# systemctl and apt calls are logged to $TOOL_LOG.
+# A Linux (arm64) host named rose with Rex installed and a running user
+# rex.service. systemctl, apt, and rex calls are logged to $TOOL_LOG.
 fake_rex_host() {
-    unset DOTS_SKIP_REX XDG_CONFIG_HOME
+    unset DOTS_SKIP_REX XDG_CONFIG_HOME DOTS_REX_TAILSCALE DOTS_REX_TAILSCALE_HOSTNAME \
+        DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS
     TOOL_LOG="$CASE_ROOT/tools.log"
     REX_USER_UNIT="$CASE_ROOT/rex.service"
+    REX_RUN_USER_BASE="$CASE_ROOT/run"
     REX_DROPIN="$HOME/.config/systemd/user/rex.service.d/tailscale.conf"
-    export TOOL_LOG REX_USER_UNIT
+    export TOOL_LOG REX_USER_UNIT REX_RUN_USER_BASE
     : >"$TOOL_LOG"
-    printf '%s\n' '[Service]' 'ExecStart=/usr/bin/rex server run --log-format text' >"$REX_USER_UNIT"
+    # Not REX_DEFAULT_EXEC_START, so the tests show the unit is really parsed.
+    printf '%s\n' '[Service]' 'ExecStart=/usr/bin/rex server run --log-format text --max-sessions 9' \
+        >"$REX_USER_UNIT"
+    printf '%s\n' '#!/bin/bash' 'echo arm64' >"$FAKE_BIN/dpkg"
+    printf '%s\n' '#!/bin/bash' 'printf "rex %s\n" "$*" >>"$TOOL_LOG"' >"$FAKE_BIN/rex"
+    chmod +x "$FAKE_BIN/dpkg" "$FAKE_BIN/rex"
     printf '%s\n' '#!/bin/bash' 'case "${1:-}" in -n) echo rose.lan ;; *) echo Linux ;; esac' \
         >"$FAKE_BIN/uname"
     printf '%s\n' '#!/bin/bash' 'case "${1:-}" in -un) echo jray ;; *) echo 1000 ;; esac' >"$FAKE_BIN/id"
@@ -105,6 +112,24 @@ fake_rex_host() {
         printf '%s\n' '#!/bin/bash' "printf '$tool %s\\n' \"\$*\" >>\"\$TOOL_LOG\"" >"$FAKE_BIN/$tool"
     done
     chmod +x "$FAKE_BIN/uname" "$FAKE_BIN/id" "$FAKE_BIN/systemctl" "$FAKE_BIN/sudo" "$FAKE_BIN/apt-get"
+}
+
+# A drop-in as an earlier setup wrote it, with an older package ExecStart.
+# $1 is the extra flags after --tailscale.
+write_dots_dropin() {
+    mkdir -p "$(dirname "$REX_DROPIN")"
+    printf '%s\n' \
+        "# Written by dots (lib/rex.sh). Re-run setup to change it; edits are replaced." \
+        "# Rex's built-in Tailscale: this server is its own tailnet device." \
+        '[Service]' 'ExecStart=' \
+        "ExecStart=/usr/bin/rex server run --log-format text --tailscale $1" >"$REX_DROPIN"
+}
+
+assert_no_backups() {
+    local old
+    for old in "$REX_DROPIN".old_*; do
+        [ ! -e "$old" ] || fail "$1"
+    done
 }
 
 run_update() {
@@ -553,45 +578,98 @@ test_unchanged_pull_does_not_reexec() {
         "an update that pulled nothing new should run once"
 }
 
-test_remote_profile_reapplies_dropin_idempotently() {
-    new_case remote-dropin
+test_remote_resyncs_dots_dropin_keeping_its_choices() {
+    new_case remote-resync
     fake_rex_host
+    write_dots_dropin "--tailscale-hostname pi-custom --tailscale-allow-tailnet-members"
 
     run_update --profile remote
 
     assert_eq "0" "$UPDATE_STATUS" "the remote update should succeed"
-    assert_contains "ExecStart=/usr/bin/rex server run --log-format text --tailscale --tailscale-hostname rose-rex" \
-        "$REX_DROPIN" "the drop-in should add built-in Tailscale"
+    assert_contains "ExecStart=/usr/bin/rex server run --log-format text --max-sessions 9 --tailscale --tailscale-hostname pi-custom --tailscale-allow-tailnet-members" \
+        "$REX_DROPIN" "the new package ExecStart should be used with the setup choices kept"
     assert_contains "systemctl --user daemon-reload" "$TOOL_LOG" "the user manager should reload"
     assert_not_contains "restart" "$TOOL_LOG" "a running server must not be restarted"
     assert_not_contains "apt-get" "$TOOL_LOG" "update must not touch apt"
     assert_not_contains "sudo" "$TOOL_LOG" "update must not need root"
+    assert_no_backups "dots' own drop-in must be rewritten in place"
 
     : >"$TOOL_LOG"
     run_update --profile remote
 
     assert_eq "0" "$UPDATE_STATUS" "the second remote update should succeed"
-    assert_contains "Tailscale drop-in already up to date (rose-rex)" "$OUTPUT" "the rerun should be a no-op"
+    assert_contains "Tailscale drop-in already up to date (pi-custom)" "$OUTPUT" "the rerun should be a no-op"
     assert_not_contains "daemon-reload" "$TOOL_LOG" "an unchanged drop-in needs no reload"
-    local old
-    for old in "$REX_DROPIN".old_*; do
-        [ ! -e "$old" ] || fail "an unchanged drop-in must not be backed up"
-    done
+}
+
+test_remote_keeps_setup_opt_out() {
+    new_case remote-opted-out
+    fake_rex_host
+
+    run_update --profile full
+
+    assert_eq "0" "$UPDATE_STATUS" "a host set up with DOTS_REX_TAILSCALE=0 should update cleanly"
+    [ ! -e "$REX_DROPIN" ] || fail "update must not turn Tailscale on"
+    assert_contains "./setup.sh --profile remote adds it" "$OUTPUT" "update should say how to add it"
+    assert_not_contains "daemon-reload" "$TOOL_LOG" "nothing changed, so no reload"
+}
+
+test_remote_leaves_foreign_dropin_alone() {
+    new_case remote-foreign
+    fake_rex_host
+    mkdir -p "$(dirname "$REX_DROPIN")"
+    printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=/usr/bin/rex server run --tailscale' >"$REX_DROPIN"
+    cp "$REX_DROPIN" "$CASE_ROOT/before"
+
+    run_update --profile remote
+
+    assert_eq "0" "$UPDATE_STATUS" "a hand-written drop-in is not a failure"
+    cmp -s "$CASE_ROOT/before" "$REX_DROPIN" || fail "update must not change a drop-in dots didn't write"
+    assert_no_backups "update must not back up a drop-in it leaves alone"
+}
+
+test_remote_probe_skips_stopped_server() {
+    new_case remote-probe
+    fake_rex_host
+    write_dots_dropin "--tailscale-hostname rose-rex"
+    printf '%s\n' '#!/bin/bash' 'printf "systemctl %s\n" "$*" >>"$TOOL_LOG"' \
+        'case "$*" in *is-active*) exit 3 ;; esac' >"$FAKE_BIN/systemctl"
+
+    run_update --profile remote
+    run_update --profile remote
+
+    assert_eq "0" "$UPDATE_STATUS" "update should succeed with the server stopped"
+    assert_not_contains "rex --autostart" "$TOOL_LOG" "a stopped server must not be probed (that starts it)"
 }
 
 test_remote_dry_run_changes_nothing() {
     new_case remote-dry-run
     fake_rex_host
+    write_dots_dropin "--tailscale-hostname rose-rex"
+    cp "$REX_DROPIN" "$CASE_ROOT/before"
 
     run_update --dry-run --profile remote
 
     assert_eq "0" "$UPDATE_STATUS" "the dry run should succeed"
-    assert_contains "Would write $REX_DROPIN" "$OUTPUT" "the dry run should say what it would write"
-    [ ! -e "$REX_DROPIN" ] || fail "a dry run must not write the drop-in"
+    assert_contains "Would rewrite $REX_DROPIN" "$OUTPUT" "the dry run should say what it would write"
+    cmp -s "$CASE_ROOT/before" "$REX_DROPIN" || fail "a dry run must not change the drop-in"
     assert_not_contains "daemon-reload" "$TOOL_LOG" "a dry run must not reload"
 }
 
-test_remote_without_rex_is_only_a_warning() {
+test_remote_without_user_manager_is_a_failure() {
+    new_case remote-no-manager
+    fake_rex_host
+    write_dots_dropin "--tailscale-hostname rose-rex"
+    unset XDG_RUNTIME_DIR
+    printf '%s\n' '#!/bin/bash' 'case "$*" in *show-environment*) exit 1 ;; esac' >"$FAKE_BIN/systemctl"
+
+    run_update --profile remote
+
+    assert_eq "1" "$UPDATE_STATUS" "remote with no user manager must not report success"
+    assert_contains "no systemd user manager reachable" "$OUTPUT" "the cause should be printed"
+}
+
+test_remote_without_rex_is_only_a_hint() {
     new_case remote-no-rex
     fake_rex_host
     rm -f "$REX_USER_UNIT"
@@ -601,26 +679,52 @@ test_remote_without_rex_is_only_a_warning() {
     assert_eq "0" "$UPDATE_STATUS" "a full host where setup skipped Rex should still update cleanly"
     assert_contains "Run ./setup.sh --profile remote to install it" "$OUTPUT" "the fix should be printed"
     [ ! -e "$REX_DROPIN" ] || fail "no drop-in without Rex"
+
+    new_case remote-armhf
+    fake_rex_host
+    rm -f "$REX_USER_UNIT"
+    printf '%s\n' '#!/bin/bash' 'echo armhf' >"$FAKE_BIN/dpkg"
+
+    run_update --profile full
+
+    assert_eq "0" "$UPDATE_STATUS" "armhf should update cleanly"
+    assert_contains "Rex has no package for armhf" "$OUTPUT" "armhf should not be told to run setup"
 }
 
 test_full_update_includes_remote() {
     new_case remote-full
     fake_rex_host
+    write_dots_dropin "--tailscale-hostname rose-rex"
 
     run_update --profile full
 
-    assert_contains "--tailscale-hostname rose-rex" "$REX_DROPIN" "full should re-apply the drop-in"
+    assert_contains "--max-sessions 9 --tailscale --tailscale-hostname rose-rex" "$REX_DROPIN" \
+        "full should re-sync the drop-in"
 }
 
 test_minimal_update_skips_rex() {
     new_case remote-minimal
     fake_rex_host
+    write_dots_dropin "--tailscale-hostname rose-rex"
+    cp "$REX_DROPIN" "$CASE_ROOT/before"
 
     run_update --profile minimal
 
     assert_eq "0" "$UPDATE_STATUS" "the minimal update should succeed"
-    [ ! -e "$REX_DROPIN" ] || fail "minimal must not write the drop-in"
+    cmp -s "$CASE_ROOT/before" "$REX_DROPIN" || fail "minimal must not touch the drop-in"
     assert_not_contains "systemctl" "$TOOL_LOG" "minimal must not touch systemd"
+}
+
+test_mac_update_is_quiet_about_rex_setup() {
+    new_case remote-mac
+    fake_rex_host
+    printf '%s\n' '#!/bin/bash' 'case "${1:-}" in -n) echo ghost.local ;; *) echo Darwin ;; esac' \
+        >"$FAKE_BIN/uname"
+
+    run_update --profile remote
+
+    assert_eq "0" "$UPDATE_STATUS" "the macOS update should succeed"
+    assert_not_contains "Settings > Server > Tailscale" "$OUTPUT" "update should not repeat the setup steps"
 }
 
 tests=(
@@ -651,11 +755,16 @@ tests=(
     test_invalid_settings_json_is_a_relink_failure
     test_pull_that_changes_updater_reexecs_once
     test_unchanged_pull_does_not_reexec
-    test_remote_profile_reapplies_dropin_idempotently
+    test_remote_resyncs_dots_dropin_keeping_its_choices
+    test_remote_keeps_setup_opt_out
+    test_remote_leaves_foreign_dropin_alone
+    test_remote_probe_skips_stopped_server
     test_remote_dry_run_changes_nothing
-    test_remote_without_rex_is_only_a_warning
+    test_remote_without_user_manager_is_a_failure
+    test_remote_without_rex_is_only_a_hint
     test_full_update_includes_remote
     test_minimal_update_skips_rex
+    test_mac_update_is_quiet_about_rex_setup
 )
 
 for test_name in "${tests[@]}"; do

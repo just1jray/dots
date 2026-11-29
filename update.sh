@@ -97,7 +97,7 @@ print_usage() {
     echo "            preferences. No plugin managers."
     echo "  full      Includes minimal, ai, and remote, and refreshes TPM and Neovim."
     echo "            TPM refresh starts a tmux server if none is running."
-    echo "  remote    Re-apply Rex's Tailscale drop-in for the user rex.service."
+    echo "  remote    Re-sync the Tailscale drop-in setup wrote for the user rex.service."
     echo "            Does not install Rex, touch apt, or restart a running server."
     echo "            Has no links, so it is not detected on its own; pass it explicitly."
     echo

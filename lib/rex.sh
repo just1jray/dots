@@ -32,7 +32,9 @@
 # DOTS_SKIP_REX=1 skips all of this. DOTS_REX_TAILSCALE=0 skips only the
 # Tailscale part. DOTS_REX_TAILSCALE_HOSTNAME overrides the device name.
 # DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS=1 lets in anyone the tailnet ACLs
-# allow instead of only the owner.
+# allow instead of only the owner, and =0 turns that off again. A drop-in
+# that dots wrote keeps its device name and allow flag until one of these
+# variables changes them. update.sh only re-syncs a drop-in dots wrote.
 
 REX_REPO="https://pkgs.superlogical.com/rex"
 REX_KEY_FINGERPRINT="E28636AC71905C6DDE40C1EDFAA6B80F641307A7"
@@ -43,6 +45,8 @@ REX_APT_ETC="${REX_APT_ETC:-/etc/apt}"
 REX_USER_UNIT="${REX_USER_UNIT:-/usr/lib/systemd/user/rex.service}"
 # The package's ExecStart, used when the unit file can't be read.
 REX_DEFAULT_EXEC_START="/usr/bin/rex server run --log-format text"
+REX_RUN_USER_BASE="${REX_RUN_USER_BASE:-/run/user}"
+REX_DROPIN_HEADER="# Written by dots (lib/rex.sh)."
 REX_MAC_CLI="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
 
 REX_SUDO=()
@@ -89,10 +93,11 @@ rex_tailscale_wanted() {
     fi
 }
 
-# Tailnet device name: DOTS_REX_TAILSCALE_HOSTNAME, else <short hostname>-rex.
+# Tailnet device name: DOTS_REX_TAILSCALE_HOSTNAME, else $1 (the name a
+# dots drop-in already uses), else <short hostname>-rex.
 # Fails unless the result is one DNS label, as Tailscale requires.
 rex_tailscale_hostname() {
-    local name="${DOTS_REX_TAILSCALE_HOSTNAME:-}"
+    local name="${DOTS_REX_TAILSCALE_HOSTNAME:-${1:-}}"
     if [ -z "$name" ]; then
         name=$(uname -n 2>/dev/null) || name=""
         name=${name%%.*}
@@ -106,10 +111,15 @@ rex_tailscale_hostname() {
     printf '%s\n' "$name"
 }
 
-# Prints the pending Tailscale sign-in link, if the running server has one.
-# Never starts a server. $1 is a rex binary to try before the one on PATH.
+# Prints the pending Tailscale sign-in link, if a running server has one.
+# $1 is a rex binary to try before the one on PATH. --autostart=false only
+# stops rex from launching a server itself: on Linux a connection to the
+# listening rex.socket still starts rex.service, so ask only a running one.
 rex_report_tailscale_login() {
     local cli="${1:-}" url
+    if [ "$(uname)" = Linux ]; then
+        systemctl --user is-active --quiet rex.service 2>/dev/null || return 0
+    fi
     if [ ! -x "$cli" ]; then
         cli=$(command -v rex 2>/dev/null) || return 0
     fi
@@ -282,7 +292,7 @@ install_rex_linux() {
         log_info "Would set up the Rex apt repository ($REX_REPO/apt, stable, else preview) and install rex"
         log_info "Would enable the user rex.socket and turn on linger for $(id -un)"
         if [ "${DOTS_REX_TAILSCALE:-1}" != 0 ]; then
-            log_info "Would write $(rex_tailscale_dropin) to add Rex's built-in Tailscale ($(rex_tailscale_hostname || echo '<invalid hostname>'))"
+            log_info "Would write $(rex_tailscale_dropin) to add Rex's built-in Tailscale ($(rex_tailscale_hostname "$(rex_dropin_hostname)" || echo '<invalid hostname>'))"
         fi
         return 0
     fi
@@ -299,6 +309,9 @@ install_rex_linux() {
     fi
     if ! command_exists gpg; then
         log_info "Rex: installing gnupg to check the signing key."
+        if ! rex_root apt-get update; then
+            log_warning "apt-get update reported errors. Continuing with the package lists on disk."
+        fi
         if ! rex_root env DEBIAN_FRONTEND=noninteractive apt-get install -y gnupg; then
             log_error "Rex: could not install gnupg."
             record_failure "Rex install"
@@ -342,21 +355,34 @@ install_rex_linux() {
     fi
 
     if enable_rex_user_server; then
-        configure_rex_tailscale_linux
+        configure_rex_tailscale_linux setup
     elif [ "${DOTS_REX_TAILSCALE:-1}" != 0 ]; then
-        log_info "Rex: Tailscale is set on the user rex.service, so it is skipped too."
+        log_warning "Rex: Tailscale is set on the user rex.service, so it is skipped too."
     fi
 }
 
 # The personal server is a unit of the login user's systemd user manager.
-# Root gets no personal server.
+# Only called with remote active, so not reaching it is a failure. Root gets
+# no personal server. sudo -iu, su, and cron often leave XDG_RUNTIME_DIR
+# unset even though the manager runs (always, once linger is on).
 rex_user_manager_ready() {
-    if [ "$(id -u)" -eq 0 ]; then
-        log_info "Rex: running as root; the personal server belongs to your user. Re-run as your user."
+    local uid runtime
+    uid=$(id -u)
+    if [ "$uid" -eq 0 ]; then
+        log_warning "Rex: running as root; the personal server belongs to your user. Re-run as your user."
         return 1
     fi
+    if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+        runtime="$REX_RUN_USER_BASE/$uid"
+        if [ -S "$runtime/bus" ] || [ -e "$runtime/bus" ]; then
+            XDG_RUNTIME_DIR=$runtime
+            export XDG_RUNTIME_DIR
+        fi
+    fi
     if ! command_exists systemctl || ! systemctl --user show-environment >/dev/null 2>&1; then
-        log_info "Rex: no systemd user manager; skipping the persistent server. rex starts one on demand."
+        log_warning "Rex: no systemd user manager reachable (XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset}). The user server and its Tailscale drop-in were not set up."
+        log_info "  Run setup from a normal login session as your user, or turn on linger first: loginctl enable-linger $(id -un)"
+        record_failure "Rex server"
         return 1
     fi
 }
@@ -371,6 +397,11 @@ enable_rex_user_server() {
 
     if systemctl --user is-enabled rex.socket >/dev/null 2>&1; then
         log_info "Rex: user rex.socket already enabled."
+    elif systemctl --user is-enabled rex.service >/dev/null 2>&1 \
+        || systemctl --user is-active --quiet rex.service; then
+        # The unit's documented alternative to the socket. systemd won't
+        # listen on rex.socket while rex.service runs, so leave it be.
+        log_info "Rex: user rex.service is enabled or running directly; leaving it without rex.socket."
     elif systemctl --user enable --now rex.socket; then
         log_success "Rex: enabled the user rex.socket."
     else
@@ -406,27 +437,85 @@ rex_unit_exec_start() {
     printf '%s\n' "$line"
 }
 
+rex_dropin_is_ours() {
+    [ -f "$1" ] || return 1
+    case "$(head -n1 "$1")" in
+        "$REX_DROPIN_HEADER"*) return 0 ;;
+    esac
+    return 1
+}
+
+# The device name in a dots drop-in, if there is one.
+rex_dropin_hostname() {
+    local dropin
+    dropin=$(rex_tailscale_dropin)
+    rex_dropin_is_ours "$dropin" || return 0
+    sed -n 's/^ExecStart=.*--tailscale-hostname \([^ ]*\).*$/\1/p' "$dropin" | head -n1
+}
+
+# Other places that set rex.service's ExecStart would be overridden by (or
+# override) the Tailscale drop-in, losing their flags.
+rex_warn_other_exec_start() {
+    local unit_dir conf
+    unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    if [ -f "$unit_dir/rex.service" ]; then
+        log_warning "Rex: $unit_dir/rex.service replaces the package unit; check that its ExecStart still matches the drop-in."
+    fi
+    for conf in "$unit_dir"/rex.service.d/*.conf; do
+        [ -f "$conf" ] || continue
+        [ "$conf" = "$(rex_tailscale_dropin)" ] && continue
+        if grep -q '^ExecStart=.' "$conf"; then
+            log_warning "Rex: $conf also sets ExecStart. Drop-ins apply in name order, so one of them loses its flags."
+        fi
+    done
+}
+
 # Writes the rex.service drop-in that turns on built-in Tailscale, then
 # reloads the user manager. A running server is not restarted, because that
 # ends the programs in its terminals; it picks the flags up on its next start.
+# $1 is "setup", which may create the drop-in or replace (and back up) one
+# dots did not write, or "refresh" (update.sh), which only re-syncs a drop-in
+# dots wrote and otherwise just says how to add one.
 configure_rex_tailscale_linux() {
-    local dropin host flags tmp backup
+    local mode="${1:-setup}" dropin host allow flags tmp backup ours=false
 
     rex_tailscale_wanted || return 0
     dropin=$(rex_tailscale_dropin)
-    if ! host=$(rex_tailscale_hostname); then
+    rex_dropin_is_ours "$dropin" && ours=true
+
+    if [ "$mode" = refresh ] && [ "$ours" = false ]; then
+        if [ -e "$dropin" ]; then
+            log_info "Rex: $dropin was not written by dots; update leaves it alone. ./setup.sh --profile remote replaces it, keeping a backup."
+        else
+            log_info "Rex: no Tailscale drop-in here, so update leaves Tailscale off. ./setup.sh --profile remote adds it."
+        fi
+        return 0
+    fi
+
+    if ! host=$(rex_tailscale_hostname "$(rex_dropin_hostname)"); then
         log_error "Rex: '$(uname -n)' does not make a valid Tailscale device name. Set DOTS_REX_TAILSCALE_HOSTNAME."
         record_failure "Rex Tailscale"
         return 0
     fi
+    case "${DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS:-}" in
+        1) allow=1 ;;
+        0) allow=0 ;;
+        *)
+            allow=0
+            if [ "$ours" = true ] && grep -q -e '--tailscale-allow-tailnet-members' "$dropin"; then
+                allow=1
+            fi
+            ;;
+    esac
     flags="--tailscale --tailscale-hostname $host"
-    if [ "${DOTS_REX_TAILSCALE_ALLOW_TAILNET_MEMBERS:-0}" = 1 ]; then
+    if [ "$allow" = 1 ]; then
         flags="$flags --tailscale-allow-tailnet-members"
     fi
+    rex_warn_other_exec_start
 
     tmp=$(mktemp)
     cat >"$tmp" <<DROPIN
-# Written by dots (lib/rex.sh). Re-run setup to change it; edits are replaced.
+$REX_DROPIN_HEADER Re-run setup to change it; edits are replaced.
 # Rex's built-in Tailscale: this server is its own tailnet device, $host.
 [Service]
 ExecStart=
@@ -448,7 +537,9 @@ DROPIN
 
     if [ "${DRY_RUN:-false}" = true ]; then
         rm -f "$tmp"
-        if [ -e "$dropin" ]; then
+        if [ "$ours" = true ]; then
+            log_info "Would rewrite $dropin ($flags), then run systemctl --user daemon-reload"
+        elif [ -e "$dropin" ]; then
             log_info "Would back up $dropin and replace it ($flags), then run systemctl --user daemon-reload"
         else
             log_info "Would write $dropin ($flags), then run systemctl --user daemon-reload"
@@ -456,7 +547,7 @@ DROPIN
         return 0
     fi
 
-    if [ -e "$dropin" ]; then
+    if [ -e "$dropin" ] && [ "$ours" = false ]; then
         backup="$dropin.old_$(date +%F_%H-%M-%S)"
         if ! mv "$dropin" "$backup"; then
             rm -f "$tmp"
@@ -491,7 +582,7 @@ DROPIN
     rex_report_tailscale_login
 }
 
-# update.sh --profile remote: re-apply only the Tailscale drop-in. Never
+# update.sh --profile remote: re-sync only a Tailscale drop-in dots wrote. Never
 # touches apt or sudo, and never restarts the server.
 refresh_rex_remote() {
     if [ "${DOTS_SKIP_REX:-0}" = 1 ]; then
@@ -499,16 +590,44 @@ refresh_rex_remote() {
         return 0
     fi
     case "$(uname)" in
-        Darwin) check_rex_mac; return 0 ;;
+        Darwin) refresh_rex_mac; return 0 ;;
         Linux) ;;
         *) log_info "Rex: nothing to update on $(uname)."; return 0 ;;
     esac
     # full implies remote, and setup skips Rex on hosts it can't serve (armhf,
     # no apt), so a missing package is a hint, not a failure.
     if [ ! -r "$REX_USER_UNIT" ]; then
-        log_warning "Rex: $REX_USER_UNIT not found, so Rex is not installed. Run ./setup.sh --profile remote to install it."
+        rex_not_installed_hint
         return 0
     fi
     rex_user_manager_ready || return 0
-    configure_rex_tailscale_linux
+    configure_rex_tailscale_linux refresh
+}
+
+rex_not_installed_hint() {
+    local arch=""
+    if command_exists dpkg; then
+        arch=$(dpkg --print-architecture 2>/dev/null) || arch=""
+    fi
+    case "$arch" in
+        amd64|arm64)
+            log_warning "Rex: $REX_USER_UNIT not found, so Rex is not installed. Run ./setup.sh --profile remote to install it."
+            ;;
+        '')
+            log_info "Rex: not installed. Setup installs it only on apt systems (amd64, arm64)."
+            ;;
+        *)
+            log_info "Rex: not installed. Rex has no package for $arch (amd64 and arm64 only), so there is nothing to update."
+            ;;
+    esac
+}
+
+# The setup steps are printed by setup; update only reports a pending
+# sign-in, or a one-line reminder when the app is missing.
+refresh_rex_mac() {
+    if [ -d /Applications/Rex.app ] || [ -d "$HOME/Applications/Rex.app" ]; then
+        rex_report_tailscale_login "$REX_MAC_CLI"
+    else
+        log_info "Rex: Rex for Mac is not installed. ./setup.sh --profile remote says how to get it."
+    fi
 }
