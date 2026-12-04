@@ -33,8 +33,10 @@ branch_ok() {
     rest=${1#*/}
     # Spell the alphabet out. On macOS bash 3.2 a range such as [a-z] follows
     # the locale collation and can include A-Z, so feat/Add-Duration would pass.
-    printf '%s\n' "$rest" | LC_ALL=C grep -Eq \
-        '^[abcdefghijklmnopqrstuvwxyz0123456789]+(-[abcdefghijklmnopqrstuvwxyz0123456789]+)*$'
+    # A here-string keeps grep -q out of a pipefail pipeline.
+    LC_ALL=C grep -Eq \
+        '^[abcdefghijklmnopqrstuvwxyz0123456789]+(-[abcdefghijklmnopqrstuvwxyz0123456789]+)*$' \
+        <<< "$rest"
 }
 
 has_strict_mode() {
