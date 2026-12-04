@@ -12,6 +12,9 @@ on:
       - 'cursor/**'
       - '.shellcheckrc'
       - '.github/workflows/shellcheck.yml'
+      - 'starship/**'
+      - 'ghostty/**'
+      - 'btop/**'
   pull_request:
     branches: [ main ]
     paths:
@@ -23,6 +26,9 @@ on:
       - 'cursor/**'
       - '.shellcheckrc'
       - '.github/workflows/shellcheck.yml'
+      - 'starship/**'
+      - 'ghostty/**'
+      - 'btop/**'
 
 jobs:
   shellcheck:

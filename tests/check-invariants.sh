@@ -25,15 +25,16 @@ note() {
 }
 
 branch_ok() {
+    local rest
     case "$1" in
         feat/*|fix/*|chore/*|docs/*) ;;
         *) return 1 ;;
     esac
     rest=${1#*/}
-    case "$rest" in
-        ''|-*|*-|*--*|*[!a-z0-9-]*) return 1 ;;
-    esac
-    return 0
+    # Spell the alphabet out. On macOS bash 3.2 a range such as [a-z] follows
+    # the locale collation and can include A-Z, so feat/Add-Duration would pass.
+    printf '%s\n' "$rest" | LC_ALL=C grep -Eq \
+        '^[abcdefghijklmnopqrstuvwxyz0123456789]+(-[abcdefghijklmnopqrstuvwxyz0123456789]+)*$'
 }
 
 has_strict_mode() {
@@ -55,7 +56,7 @@ check_bash3_file() {
     if grep -qE '(^|[[:space:]])declare[[:space:]]+-A([[:space:]]|$)' "$1" \
         || grep -qE '(^|[[:space:]])(mapfile|readarray)([[:space:]]|$)' "$1" \
         || grep -qE '\$\{[^}]*(\^\^|,,)\}' "$1" \
-        || grep -qE '(^|[[:space:]])[&][|]([[:space:]]|$)' "$1" \
+        || grep -qE '(^|[[:space:]])[|][&]([[:space:]]|$)' "$1" \
         || grep -qE "(^|[[:space:]]);;?&([[:space:]]|$)" "$1" \
         || grep -qE '(^|[[:space:]])shopt[[:space:]]+-s[[:space:]]+globstar([[:space:]]|$)' "$1"; then
         return 1
@@ -156,6 +157,10 @@ self_test() {
     printf '%s\n' "declare -$(printf 'A') flags" >"$tmp/bash4.sh"
     if check_bash3_file "$tmp/bash4.sh"; then
         note "self-test: associative-array declaration was accepted"
+    fi
+    printf '%s\n' "ls $(printf '%s%s' '|' '&') cat" >"$tmp/pipe.sh"
+    if check_bash3_file "$tmp/pipe.sh"; then
+        note "self-test: pipe-and operator was accepted"
     fi
     # The fixture is a literal parameter expansion, not this script's.
     # shellcheck disable=SC2016
