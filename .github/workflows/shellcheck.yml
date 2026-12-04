@@ -57,6 +57,9 @@ jobs:
       - name: Show bash version
         run: /bin/bash --version
 
+      - name: Instruction invariants
+        run: /bin/bash tests/check-invariants.sh
+
       - name: setup.sh regression tests
         run: /bin/bash tests/setup-regression.sh
 
