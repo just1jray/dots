@@ -60,6 +60,8 @@ jobs:
       - uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Pushes on this repo come from cursor[bot]. The action rejects every other bot.
+          allowed_bots: cursor[bot]
           plugin_marketplaces: "https://github.com/anthropics/claude-code.git"
           plugins: "code-review@claude-code-plugins"
           track_progress: true
