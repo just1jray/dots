@@ -680,7 +680,7 @@ test_claude_hook_merge_replaces_managed_entries() {
       ]}
     ],
     "Stop": [
-      {"hooks": [{"type": "command", "command": "bash '{{CLAUDE_HOOKS}}/stop-hook-git-check.sh'"}]}
+      {"hooks": [{"type": "command", "command": "bash '{{CLAUDE_HOOKS}}/session-end.sh'"}]}
     ]
   }
 }
@@ -726,7 +726,7 @@ EOF
     assert_eq "bash ~/tools/block-force-push.sh" \
         "$(jq -r '[.hooks.PreToolUse[] | select(.matcher == "Read")][0].hooks[0].command' "$settings")" \
         "a same-named script outside the hooks directory is not managed"
-    assert_eq "bash '$installed_hooks/stop-hook-git-check.sh'" \
+    assert_eq "bash '$installed_hooks/session-end.sh'" \
         "$(jq -r '.hooks.Stop[0].hooks[0].command' "$settings")" \
         "any event type should merge"
     ls "$settings".old_* >/dev/null 2>&1 || fail "settings.json should be backed up before writing"
