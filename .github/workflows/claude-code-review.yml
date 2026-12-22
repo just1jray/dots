@@ -58,6 +58,7 @@ jobs:
         with:
           fetch-depth: 1
       - uses: anthropics/claude-code-action@v1
+        id: claude
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # Let Cursor agent PRs get reviewed; never '*' on this public repo.
@@ -76,3 +77,18 @@ jobs:
             - Draft and closed PRs may still be skipped.
           claude_args: >-
             --allowedTools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*),mcp__github_inline_comment__create_inline_comment"
+      # The action hides the session output (show_full_output would publish
+      # every tool result in this public repo's logs), so a rejected API call
+      # shows only "is_error:true". Print just the error fields and the start
+      # of the final result text.
+      - name: Show why Claude failed
+        if: failure() && steps.claude.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          set -euo pipefail
+          jq -c '.[]
+            | select(.type == "result" or (.type == "system" and .subtype == "api_retry") or .error != null)
+            | {type, subtype, is_error, error, error_status, api_error_status, api_error_type,
+               result: (if (.result | type) == "string" then .result[0:300] else null end)}
+            | with_entries(select(.value != null))' "${EXECUTION_FILE}"
