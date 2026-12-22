@@ -12,8 +12,14 @@
 # forms of one command match, and are replaced on every merge so timeout and
 # matcher changes propagate. Every other entry is left as it is. The merge is
 # idempotent for any event type.
+#
+# Before merging, an entry whose command runs a script directly inside the
+# hooks directory that no longer exists there is pruned, in every event, so
+# hooks removed from the repo do not linger. Matcher groups and event keys
+# that the pruning empties are removed too.
 
-# $dir is the hooks directory, $frag the slurped fragment; input is settings.
+# $dir is the hooks directory, $frag the slurped fragment, $present the names
+# in the hooks directory (null skips pruning); input is settings.
 # shellcheck disable=SC2016
 _CLAUDE_HOOKS_JQ='
 def managed_name:
@@ -24,7 +30,32 @@ def managed_name:
     | if length > 0 then (last | split("/") | last) else null end
   else null end;
 
-($frag[0].hooks
+def installed_name:
+  if type == "object" and (.command | type) == "string" then
+    [.command | split("\"") | join("") | split("'"'"'") | join("")
+     | splits("\\s+")
+     | select((startswith($dir + "/") and (ltrimstr($dir + "/") | test("^[^/]+$")))
+              or test("^(~|\\$HOME|\\$\\{HOME\\})/\\.claude/hooks/[^/]+$"))]
+    | if length > 0 then (last | split("/") | last) else null end
+  else null end;
+
+def prune_missing:
+  if $present == null or (.hooks | type) != "object" then . else
+    .hooks |= with_entries(
+      if (.value | type) == "array" then
+        (.value | length) as $before
+        | .value |= [ .[]
+            | if type == "object" and (.hooks | type) == "array" and (.hooks | length) > 0 then
+                .hooks |= map(select(installed_name as $n
+                                     | $n == null or ($n | IN($present[]))))
+                | select((.hooks | length) > 0)
+              else . end ]
+        | select($before == 0 or (.value | length) > 0)
+      else . end)
+  end;
+
+prune_missing
+| ($frag[0].hooks
  | walk(if type == "string" then split("{{CLAUDE_HOOKS}}") | join($dir) else . end)
 ) as $add
 | .hooks = (.hooks // {})
@@ -46,7 +77,7 @@ merge_claude_hooks() {
     local fragment="$1"
     local settings="$2"
     local hooks_dir="$3"
-    local merged backup
+    local merged backup present f
 
     [ -f "$fragment" ] || return 0
 
@@ -70,16 +101,25 @@ merge_claude_hooks() {
         return 0
     fi
 
+    present=null
+    if [ -d "$hooks_dir" ]; then
+        present=$(
+            for f in "$hooks_dir"/* "$hooks_dir"/.[!.]*; do
+                if [ -e "$f" ]; then printf '%s\n' "${f##*/}"; fi
+            done | jq -R . | jq -s -c .
+        ) || present=null
+    fi
+
     if ! merged=$(mktemp); then
         log_warning "Could not create a temporary file; skipping hook merge"
         return 1
     fi
 
     if [ -e "$settings" ]; then
-        jq --arg dir "$hooks_dir" --slurpfile frag "$fragment" "$_CLAUDE_HOOKS_JQ" \
+        jq --arg dir "$hooks_dir" --argjson present "$present" --slurpfile frag "$fragment" "$_CLAUDE_HOOKS_JQ" \
             "$settings" >"$merged" 2>/dev/null
     else
-        echo '{}' | jq --arg dir "$hooks_dir" --slurpfile frag "$fragment" "$_CLAUDE_HOOKS_JQ" \
+        echo '{}' | jq --arg dir "$hooks_dir" --argjson present "$present" --slurpfile frag "$fragment" "$_CLAUDE_HOOKS_JQ" \
             >"$merged" 2>/dev/null
     fi || {
         log_warning "Failed to merge hook config into $settings"

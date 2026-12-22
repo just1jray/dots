@@ -732,6 +732,64 @@ EOF
     ls "$settings".old_* >/dev/null 2>&1 || fail "settings.json should be backed up before writing"
 }
 
+test_claude_hook_merge_prunes_missing_scripts() {
+    new_case hook-prune
+    local installed_hooks="$HOME/.claude/hooks"
+    mkdir -p "$installed_hooks"
+    : >"$installed_hooks/block-force-push.sh"
+    : >"$installed_hooks/shellcheck.sh"
+    cat >"$HOME/.claude/settings.json" <<EOF
+{
+  "model": "opus",
+  "hooks": {
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "bash '$installed_hooks/stop-hook-git-check.sh'", "timeout": 10}]}
+    ],
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "bash ~/.claude/hooks/retired.sh"}]},
+      {"hooks": [{"type": "command", "command": "bash ~/tools/gone.sh"}]}
+    ],
+    "PreToolUse": [
+      {"matcher": "Bash", "hooks": [
+        {"type": "command", "command": "bash $installed_hooks/retired.sh"},
+        {"type": "command", "command": "my-guard.sh"}
+      ]}
+    ],
+    "Notification": []
+  }
+}
+EOF
+
+    (
+        # shellcheck disable=SC2034  # read by lib/claude-hooks.sh
+        DRY_RUN=false
+        log_info() { :; }
+        log_success() { :; }
+        log_warning() { printf '%s\n' "$1"; }
+        command_exists() { command -v "$1" >/dev/null 2>&1; }
+        # shellcheck source=lib/claude-hooks.sh
+        source "$REPO_ROOT/lib/claude-hooks.sh"
+        merge_claude_hooks "$REPO_ROOT/claude/settings.hooks.json" "$HOME/.claude/settings.json" "$installed_hooks"
+    ) >"$OUTPUT" 2>&1 || fail "merge should succeed"
+
+    local settings="$HOME/.claude/settings.json"
+    assert_eq "false" "$(jq '.hooks | has("Stop")' "$settings")" \
+        "an event left empty by pruning should be removed"
+    assert_eq "0" "$(count_matches "retired.sh" "$settings")" \
+        "entries for missing scripts in the hooks directory should be pruned"
+    assert_eq "bash ~/tools/gone.sh" \
+        "$(jq -r '[.hooks.SessionStart[].hooks[].command] | join(",")' "$settings")" \
+        "a hook outside the hooks directory is kept even if its script is missing"
+    assert_eq "my-guard.sh" \
+        "$(jq -r '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command | select(test("block-force-push") | not)] | join(",")' "$settings")" \
+        "a user hook sharing a group with a pruned entry is kept"
+    assert_eq "true" "$(jq '.hooks | has("Notification")' "$settings")" \
+        "an event that was already empty is left alone"
+    assert_eq "1" "$(count_matches "block-force-push.sh" "$settings")" \
+        "the managed hooks should still be merged"
+    assert_eq "opus" "$(jq -r .model "$settings")" "unrelated settings must be preserved"
+}
+
 test_invalid_settings_json_does_not_abort() {
     new_case hook-invalid-json
     mkdir -p "$HOME/.claude"
@@ -1194,6 +1252,7 @@ tests=(
     test_old_nvim_is_flagged
     test_claude_hook_merge_is_idempotent
     test_claude_hook_merge_replaces_managed_entries
+    test_claude_hook_merge_prunes_missing_scripts
     test_invalid_settings_json_does_not_abort
     test_ai_setup_installs_agent_skills
     test_missing_agent_skills_is_only_a_warning
