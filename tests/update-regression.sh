@@ -520,6 +520,29 @@ test_ai_relink_registers_hooks() {
         fail "a second merge must leave settings.json unchanged"
 }
 
+# Relinking the hooks directory leaves an untracked hook behind in the old
+# checkout, so its script is missing from the new one. It is still the user's.
+test_update_removes_only_the_retired_hook() {
+    new_case retired-hook
+    local old_root="$CASE_ROOT/old-dots" settings="$HOME/.claude/settings.json"
+    make_old_checkout "$old_root"
+    mkdir -p "$old_root/claude/hooks" "$HOME/.claude"
+    : >"$old_root/claude/hooks/herdr-agent-state.sh"
+    ln -s "$old_root/claude/hooks" "$HOME/.claude/hooks"
+    printf '{"hooks":{"Stop":[{"hooks":[%s,%s]}]}}\n' \
+        "{\"type\":\"command\",\"command\":\"bash '$HOME/.claude/hooks/stop-hook-git-check.sh'\"}" \
+        "{\"type\":\"command\",\"command\":\"bash $HOME/.claude/hooks/herdr-agent-state.sh\"}" >"$settings"
+
+    run_update --profile ai
+
+    assert_eq "0" "$UPDATE_STATUS" "removing a retired hook should succeed"
+    [ ! -e "$HOME/.claude/hooks/herdr-agent-state.sh" ] || fail "this case needs a missing script"
+    assert_eq "bash $HOME/.claude/hooks/herdr-agent-state.sh" \
+        "$("$JQ_BIN" -r '.hooks.Stop[].hooks[].command' "$settings")" \
+        "only the retired hook should be removed"
+    assert_contains "Removed retired hook from Stop" "$OUTPUT" "the removal should be logged"
+}
+
 test_ai_update_installs_agent_skills() {
     new_case agent-skills
     AGENT_SKILLS_DIR="$CASE_ROOT/agent-skills"
@@ -751,6 +774,7 @@ tests=(
     test_update_cursor_failure_is_aggregated
     test_update_dry_run_is_noninteractive_on_linux_and_darwin
     test_ai_relink_registers_hooks
+    test_update_removes_only_the_retired_hook
     test_ai_update_installs_agent_skills
     test_invalid_settings_json_is_a_relink_failure
     test_pull_that_changes_updater_reexecs_once
