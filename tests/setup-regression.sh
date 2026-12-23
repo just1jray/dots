@@ -5,6 +5,7 @@
 set -euo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+HOST_PATH=$PATH
 JQ_BIN=$(command -v jq)
 # Optional: the zshrc cases skip where zsh is absent (macOS CI always has it).
 ZSH_BIN=$(command -v zsh || true)
@@ -163,6 +164,13 @@ fake_rex_linux() {
         'printf "loginctl %s\n" "$*" >>"$TOOL_LOG"' \
         'case "$1" in show-user) echo no ;; esac' \
         'exit 0'
+}
+
+# Every path under $HOME with its mode, size, time, and link target, then a
+# checksum of every file.
+snapshot_home() {
+    ls -lAR "$HOME"
+    (PATH="$HOST_PATH" && cd "$HOME" && find . -type f -exec cksum {} + | sort)
 }
 
 run_setup() {
@@ -1145,6 +1153,199 @@ test_rex_dry_run_with_remote_changes_nothing() {
     assert_not_contains "curl" "$TOOL_LOG" "a dry run must not download"
 }
 
+test_font_failures_are_reported_but_not_fatal() {
+    new_case font-download-fails
+    write_fake curl 'exit 22'
+    run_setup --profile full --skip-plugins
+    assert_eq "1" "$SETUP_STATUS" "a failed font download should be reported in the exit status"
+    assert_contains "Setup finished with failures: JetBrains Mono Nerd Font" "$OUTPUT" \
+        "the final summary should name the font"
+    [ -L "$HOME/.zshrc" ] || fail "linking should still run after a failed font download"
+
+    new_case font-no-unzip
+    rm "$FAKE_BIN/unzip"
+    run_setup --profile full --skip-plugins
+    assert_eq "1" "$SETUP_STATUS" "a missing unzip should be reported in the exit status"
+    assert_contains "Setup finished with failures: JetBrains Mono Nerd Font" "$OUTPUT" \
+        "the final summary should name the font when unzip is missing"
+
+    new_case font-cache-fails
+    write_fake fc-cache 'exit 1'
+    run_setup --profile full --skip-plugins
+    assert_eq "0" "$SETUP_STATUS" "a failed fc-cache is only a warning"
+    assert_contains "Could not refresh the font cache" "$OUTPUT" "the failed fc-cache should be reported"
+    [ -L "$HOME/.zshrc" ] || fail "linking should still run after a failed fc-cache"
+}
+
+# $TOOLS_BIN without jq, for the cases where the host has none.
+path_without_jq() {
+    cp -R "$TOOLS_BIN" "$CASE_ROOT/tools"
+    rm "$CASE_ROOT/tools/jq"
+    PATH="$FAKE_BIN:$CASE_ROOT/tools"
+}
+
+test_missing_jq_is_a_failure_for_ai() {
+    new_case no-jq
+    fake_agent_skills
+    path_without_jq
+
+    run_setup --profile ai
+    assert_eq "1" "$SETUP_STATUS" "ai without jq registers no hooks, so it must not report success"
+    assert_contains "Setup finished with failures: jq is missing" "$OUTPUT" \
+        "the final summary should name jq"
+
+    run_setup --dry-run --profile ai
+    assert_eq "0" "$SETUP_STATUS" "a dry run would have installed jq, so it is not a failure"
+}
+
+test_brew_outside_path_is_used_for_the_whole_run() {
+    new_case brew-not-on-path
+    fake_agent_skills
+    path_without_jq
+    rm "$FAKE_BIN/brew"
+    local prefix="$HOME/.linuxbrew"
+    mkdir -p "$prefix/bin"
+    printf '%s\n' '#!/usr/bin/env bash' \
+        "[ \"\$1\" != install ] || ln -sf '$JQ_BIN' '$prefix/bin/jq'" >"$prefix/bin/brew"
+    chmod +x "$prefix/bin/brew"
+
+    run_setup --profile ai --brew
+
+    assert_eq "0" "$SETUP_STATUS" "a jq that brew just installed should be found"
+    assert_contains "block-force-push.sh" "$HOME/.claude/settings.json" \
+        "the hooks should be registered with the new jq"
+}
+
+test_user_hooks_moved_aside_are_named() {
+    new_case user-hooks
+    fake_agent_skills
+    local hooks="$HOME/.claude/hooks" backup
+    mkdir -p "$hooks"
+    printf 'exit 2\n' >"$hooks/my-guard.sh"
+    printf 'mine\n' >"$hooks/shellcheck.sh"
+    cp "$REPO_ROOT/claude/hooks/block-force-push.sh" "$hooks/"
+
+    run_setup --dry-run --profile ai
+    assert_contains "Your hooks would stop running: my-guard.sh shellcheck.sh" "$OUTPUT" \
+        "a dry run should name the hooks"
+
+    run_setup --profile ai
+    assert_eq "0" "$SETUP_STATUS" "moving the hooks directory aside is not a failure"
+    assert_contains "Your hooks no longer run: my-guard.sh shellcheck.sh" "$OUTPUT" \
+        "a missing hook and a replaced one should be named; an identical copy should not"
+    backup=$(echo "$HOME"/.claude/hooks.backup_*)
+    assert_contains "from $backup " "$OUTPUT" "the warning should say where the hooks are"
+    assert_eq "exit 2" "$(cat "$backup/my-guard.sh")" "the user's hook should be intact in the backup"
+
+    run_setup --profile ai
+    assert_not_contains "Your hooks" "$OUTPUT" "a rerun has nothing to warn about"
+
+    new_case user-hooks-link
+    fake_agent_skills
+    mkdir -p "$HOME/.claude" "$CASE_ROOT/mine"
+    printf 'exit 2\n' >"$CASE_ROOT/mine/my-guard.sh"
+    ln -s "$CASE_ROOT/mine" "$HOME/.claude/hooks"
+    run_setup --profile ai
+    assert_contains "Your hooks no longer run: my-guard.sh" "$OUTPUT" \
+        "hooks behind the user's own symlink should be named too"
+
+    new_case user-hooks-force
+    fake_agent_skills
+    mkdir -p "$HOME/.claude/hooks"
+    printf 'exit 2\n' >"$HOME/.claude/hooks/my-guard.sh"
+    run_setup --force --profile ai
+    assert_contains "Your hooks no longer run: my-guard.sh" "$OUTPUT" \
+        "hooks that --force deleted should be named"
+    assert_not_contains "Copy them" "$OUTPUT" "there is no backup to copy from with --force"
+}
+
+test_real_files_and_directories_are_backed_up_intact() {
+    new_case real-backups
+    fake_minimal_commands
+    mkdir -p "$HOME/.config/ghostty/themes"
+    printf 'my zshrc\n' >"$HOME/.zshrc"
+    printf 'my config\n' >"$HOME/.config/ghostty/config"
+    printf 'my theme\n' >"$HOME/.config/ghostty/themes/mine"
+
+    run_setup --profile minimal --skip-plugins
+
+    assert_eq "0" "$SETUP_STATUS" "setup over existing config should succeed"
+    assert_eq "$REPO_ROOT/zsh/zshrc" "$(readlink "$HOME/.zshrc")" "zshrc should be linked"
+    assert_eq "$REPO_ROOT/ghostty" "$(readlink "$HOME/.config/ghostty")" "ghostty should be linked"
+    assert_eq "my zshrc" "$(cat "$HOME"/.zshrc.old_*)" "the file's contents should be in the backup"
+    assert_eq "my config" "$(cat "$HOME"/.config/ghostty.backup_*/config)" \
+        "the directory's files should be in the backup"
+    assert_eq "my theme" "$(cat "$HOME"/.config/ghostty.backup_*/themes/mine)" \
+        "nested files should be in the backup"
+}
+
+test_setup_dry_run_leaves_home_identical() {
+    new_case dry-run-home
+    mkdir -p "$HOME/.config/nvim" "$HOME/.claude/hooks"
+    printf 'my zshrc\n' >"$HOME/.zshrc"
+    printf 'my init\n' >"$HOME/.config/nvim/init.lua"
+    printf 'exit 2\n' >"$HOME/.claude/hooks/my-guard.sh"
+    printf '{"model": "opus"}\n' >"$HOME/.claude/settings.json"
+    ln -s "$CASE_ROOT/elsewhere" "$HOME/.vimrc"
+    snapshot_home >"$CASE_ROOT/before"
+
+    run_setup --dry-run --profile full --brew
+
+    assert_eq "0" "$SETUP_STATUS" "the dry run should succeed"
+    snapshot_home >"$CASE_ROOT/after"
+    cmp -s "$CASE_ROOT/before" "$CASE_ROOT/after" || fail "a dry run must leave HOME unchanged"
+}
+
+test_gitconfig_local_survives_a_rerun() {
+    new_case gitconfig-local
+    fake_minimal_commands
+    run_setup --profile minimal --skip-plugins
+    [ -f "$HOME/.gitconfig.local" ] || fail "setup should install the template"
+    printf '[user]\n\tname = Me\n' >"$HOME/.gitconfig.local"
+    cp "$HOME/.gitconfig.local" "$CASE_ROOT/mine"
+
+    run_setup --profile minimal --skip-plugins
+
+    assert_eq "0" "$SETUP_STATUS" "the rerun should succeed"
+    cmp -s "$CASE_ROOT/mine" "$HOME/.gitconfig.local" || fail "a rerun must not change ~/.gitconfig.local"
+}
+
+# Runs the status line on a cached usage response, so it needs no network or
+# credentials. The five-hour limit resets at 3:00pm UTC, the weekly one on 1-5.
+run_status_line() {
+    mkdir -p "$CASE_ROOT/tmp"
+    printf '%s\n' '{"_subscription_type":"max",
+      "five_hour":{"utilization":10,"resets_at":"2026-01-02T15:00:00.123Z"},
+      "seven_day":{"utilization":20,"resets_at":"2026-01-05T08:00:00Z"}}' \
+        >"$CASE_ROOT/tmp/claude-statusline-usage.json"
+    printf '{"cwd":"/"}' | TZ=UTC TMPDIR="$CASE_ROOT/tmp" \
+        "$BASH" "$REPO_ROOT/claude/scripts/context-bar.sh" >"$OUTPUT" 2>/dev/null
+}
+
+test_status_line_reset_times() {
+    new_case status-line-host-date
+    run_status_line
+    assert_contains "3:00pm" "$OUTPUT" "this host's date should give the five-hour reset time"
+    assert_contains " 1-5" "$OUTPUT" "this host's date should give the weekly reset date"
+
+    # GNU date has no -j. Formatting goes to the host's date, BSD or GNU.
+    new_case status-line-gnu-date
+    local host_date
+    host_date=$(PATH="$HOST_PATH" command -v date)
+    write_fake date \
+        'case "$*" in' \
+        '    *-j*) echo "date: invalid option -- j" >&2; exit 1 ;;' \
+        '    "-d @"*)' \
+        "        '$host_date' -r \"\${2#@}\" \"\$3\" 2>/dev/null || exec '$host_date' \"\$@\" ;;" \
+        '    "-d 2026-01-02"*) echo 1767366000 ;;' \
+        '    "-d 2026-01-05"*) echo 1767600000 ;;' \
+        "    *) exec '$host_date' \"\$@\" ;;" \
+        'esac'
+    run_status_line
+    assert_contains "3:00pm" "$OUTPUT" "GNU date should give the five-hour reset time"
+    assert_contains " 1-5" "$OUTPUT" "GNU date should give the weekly reset date"
+}
+
 tests=(
     test_rex_linux_falls_back_to_preview_and_persists
     test_rex_rerun_changes_nothing
@@ -1190,6 +1391,14 @@ tests=(
     test_zshrc_rex_path_is_last
     test_foreign_symlink_is_backed_up
     test_managed_symlink_from_old_checkout_is_replaced
+    test_real_files_and_directories_are_backed_up_intact
+    test_setup_dry_run_leaves_home_identical
+    test_gitconfig_local_survives_a_rerun
+    test_user_hooks_moved_aside_are_named
+    test_brew_outside_path_is_used_for_the_whole_run
+    test_missing_jq_is_a_failure_for_ai
+    test_font_failures_are_reported_but_not_fatal
+    test_status_line_reset_times
     test_present_packages_skip_apt
     test_old_nvim_is_flagged
     test_claude_hook_merge_is_idempotent
