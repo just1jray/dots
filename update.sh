@@ -254,6 +254,12 @@ collect_links() {
             add_link "$rel" "$dest"
         fi
     done <<<"$table"
+
+    # No longer shipped. Listed so prune_stale_link removes the dangling links.
+    if profile_active "minimal"; then
+        add_link zsh/profile-macos "$HOME/.config/zsh/profile-macos"
+        add_link zsh/profile-linux "$HOME/.config/zsh/profile-linux"
+    fi
 }
 
 # ~/.claude/skills and commands are real directories of per-item symlinks.
@@ -393,23 +399,6 @@ prune_stale_link() {
     return 1
 }
 
-add_child_links() {
-    local source_dir="$1"
-    local dest_dir="$2"
-    local child name rel
-    if [ ! -d "$source_dir" ]; then
-        return 0
-    fi
-    for child in "$source_dir"/*; do
-        if [ ! -e "$child" ]; then
-            continue
-        fi
-        name=$(basename "$child")
-        rel="${source_dir#"$ROOT/"}"
-        LINK_PAIRS+=("${child}|${dest_dir}/${name}|${rel}/${name}")
-    done
-}
-
 prune_stale_children() {
     local source_dir="$1"
     local dest_dir="$2"
@@ -460,11 +449,9 @@ relink_configs() {
                 [ "$status" -eq 2 ] || RELINK_FAILURES=$((RELINK_FAILURES + 1))
             fi
             if [ "$skills_ready" = true ]; then
-                add_child_links "$skills_src" "$HOME/.claude/skills"
                 prune_stale_children "$skills_src" "$HOME/.claude/skills" "llm/skills"
             fi
             if [ "$commands_ready" = true ]; then
-                add_child_links "$commands_src" "$HOME/.claude/commands"
                 prune_stale_children "$commands_src" "$HOME/.claude/commands" "llm/commands"
             fi
         fi

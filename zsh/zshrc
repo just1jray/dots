@@ -77,13 +77,6 @@ zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
 # shellcheck disable=SC2139  # intentional expansion at definition time
 [[ -f "$HOME/.config/zsh/hosts" ]] && source "$HOME/.config/zsh/hosts" && alias hosts="cat $HOME/.config/zsh/hosts"
 
-# Platform-specific configurations
-if [[ "$OSTYPE" == darwin* ]]; then
-    [[ -f "$HOME/.config/zsh/profile-macos" ]] && source "$HOME/.config/zsh/profile-macos"
-elif [[ "$OSTYPE" == linux* ]]; then
-    [[ -f "$HOME/.config/zsh/profile-linux" ]] && source "$HOME/.config/zsh/profile-linux"
-fi
-
 # Docker CLI completions (fpath must be set before compinit)
 # Note: Docker Desktop may re-add compinit lines at end of file - remove them if so
 # shellcheck disable=SC2206  # zsh array assignment syntax

@@ -15,7 +15,6 @@ BOLD='\033[1m'
 NC='\033[0m' # No Color
 
 # Configuration
-ZSH_PLUGINS_DIR="$HOME/.config/zsh/plugins"
 DEV_DIR="$HOME/Developer/src"
 TMUX_PLUGINS_DIR="$HOME/.tmux/plugins"
 VIM_CATPPUCCIN_DIR="$HOME/.vim/pack/themes/start/catppuccin"
@@ -295,10 +294,6 @@ create_directories() {
     # Always create dev directory
     directories+=("$DEV_DIR")
 
-    if profile_active "minimal"; then
-        directories+=("$ZSH_PLUGINS_DIR")
-    fi
-
     if profile_active "full"; then
         directories+=("$TMUX_PLUGINS_DIR")
         directories+=("$HOME/.config/opencode")
@@ -541,7 +536,6 @@ link_config_files() {
 
     local table profile kind rel target_path
     local link_failures=0
-    local extra_failures=0
 
     table=$(dots_link_table)
     while IFS='|' read -r profile kind rel target_path; do
@@ -552,8 +546,7 @@ link_config_files() {
     done <<< "$table"
 
     if profile_active "ai"; then
-        link_claude_extras || extra_failures=$?
-        link_failures=$((link_failures + extra_failures))
+        link_claude_extras
     fi
 
     if [ "$link_failures" -gt 0 ]; then
@@ -562,7 +555,6 @@ link_config_files() {
 }
 
 # Hook registration and agent skills for the ai profile.
-# Returns the number of links that failed.
 link_claude_extras() {
     local claude_target="$HOME/.claude"
 
@@ -576,8 +568,6 @@ link_claude_extras() {
 
     # Skills and commands moved to the agent-skills repo (lib/agent-skills.sh)
     sync_agent_skills
-
-    return 0
 }
 
 # The homelab skills source ~/.config/homelab/devices.env

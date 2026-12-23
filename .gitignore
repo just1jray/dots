@@ -1,8 +1,5 @@
 zsh/hosts
 .DS_Store
-
-# git/gitignore_global ignores lib/ everywhere; this repo's lib/ is source
-!lib/
 .claude/
 
 claude/settings.json
