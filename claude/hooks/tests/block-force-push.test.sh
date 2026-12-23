@@ -68,6 +68,60 @@ run deny "git push '--force'"
 run deny $'git push \\\n  --force'
 run deny 'echo hi; git push origin main -f'
 
+# Shell keywords and grouping before git.
+run deny 'if true; then git push -f; fi'
+run deny 'if git push -f; then echo pushed; fi'
+run deny 'if true; then :; else git push -f; fi'
+run deny 'while git push -f; do :; done'
+run deny 'for b in a b; do git push -f origin $b; done'
+run deny '{ git push -f; }'
+run deny '(git push -f)'
+run deny '! git push --force'
+run deny 'f() { git push -f; }; f'
+run deny 'function f { git push -f; }; f'
+run deny 'case $x in a) git push -f ;; esac'
+
+# Quoted words stay one word.
+run deny 'git -C "/tmp/my repo" push --force'
+run deny 'GIT_SSH_COMMAND="ssh -i key" git push --force'
+run deny 'git commit -m "it; works" && git push --force'
+run deny "git commit -m \$'it\\'s done' && git push --force"
+run deny $'echo "a\nb"; git push -f'
+run deny 'git push \--force'
+
+# Wrapper options that take a value.
+run deny 'sudo -u bob git push -f'
+run deny 'sudo -nu bob git push -f'
+run deny 'sudo --user bob git push -f'
+run deny 'sudo -ubob git push -f'
+run deny 'timeout -s KILL 10 git push -f'
+run deny 'timeout --signal=KILL 1.5m git push -f'
+run deny 'env -u GIT_DIR git push -f'
+run deny 'env -i PATH=/bin git push -f'
+run deny 'env -S "git push -f"'
+run deny 'nice -n 5 git push -f'
+run deny 'echo main | xargs -n 1 git push -f origin'
+run deny 'time -p git push -f'
+run deny 'sudo -- git push -f'
+
+# Text that a shell does run.
+run deny 'bash -eo pipefail -c "cd x; git push -f"'
+run deny 'eval "git push -f"'
+run deny 'echo "$(git push -f)"'
+run deny 'echo `git push -f`'
+run deny 'diff <(git push -f) x'
+run deny $'bash <<EOF\ngit push --force\nEOF'
+run deny $'cat <<\'EOF\' | sh\ngit push --force\nEOF'
+run deny $'cat <<EOF\nnotes\nEOF\ngit push --force'
+run deny $'cat <<-EOF\n\tnotes\n\tEOF\ngit push --force'
+
+# Redirections are not arguments.
+run deny '2>/dev/null git push -f'
+run deny 'git push 2>&1 -f'
+run deny 'git push &>log -f'
+run deny 'cat <<<x; git push -f'
+run deny $'echo $((1 << 2))\ngit push -f'
+
 run allow 'git push'
 run allow 'git push origin main'
 run allow 'git push -u origin feat/x'
@@ -78,6 +132,29 @@ run allow 'git commit -m "make push work with -f flag"'
 run allow 'echo git push -f'
 run allow 'ls -la'
 run allow 'git fetch --force'
+
+# Mentions of a force push that do not run one.
+run allow 'git commit -m "never run; git push --force"'
+run allow "git commit -m 'docs: explain (git push -f)'"
+run allow $'git commit -m "subject\n\ngit push --force is blocked"'
+run allow $'git commit -m "$(cat <<\'EOF\'\nsubject\n\ngit push --force isn\'t allowed\nEOF\n)"'
+run allow $'cat > notes.md <<EOF\ngit push --force\nEOF'
+run allow 'echo hi # git push -f'
+run allow 'git push # -f'
+run allow 'grep -r "git push -f" .'
+run allow 'gh pr create --body "Use git push; never git push --force" && git push'
+run allow 'git push > -f'
+run allow 'git push origin main; test -f x'
+run allow 'sudo -u git push -f'
+run allow 'bash push.sh -f'
+
+# The hook has 10 seconds before Claude Code gives up on it. This takes well
+# under one, and took forty when every character was read on its own.
+long=$(printf 'a long message about a push %.0s' {1..2000})
+SECONDS=0
+got=$(verdict "$(bash_payload "git commit -m '$long'; git commit -m \"$long\"; git push --force")")
+[[ $SECONDS -lt 10 ]] || got="$got after ${SECONDS}s"
+check deny 'after two very long commit messages' "$got"
 
 check allow 'non-Bash tool' "$(verdict '{"tool_name":"Edit","tool_input":{"file_path":"x"}}')"
 check allow 'empty command' "$(verdict '{"tool_name":"Bash","tool_input":{}}')"
