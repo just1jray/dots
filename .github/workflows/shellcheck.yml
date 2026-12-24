@@ -3,27 +3,20 @@ name: ShellCheck
 on:
   push:
     branches: [ main ]
-    paths:
-      - '**.sh'
-      - 'zsh/**'
-      - 'lib/**'
-      - 'tests/**'
-      - 'claude/settings.hooks.json'
-      - 'cursor/**'
-      - '.shellcheckrc'
-      - '.github/workflows/shellcheck.yml'
   pull_request:
     branches: [ main ]
-    paths:
-      - '**.sh'
-      - 'zsh/**'
-      - 'lib/**'
-      - 'tests/**'
-      - 'claude/settings.hooks.json'
-      - 'cursor/**'
-      - '.shellcheckrc'
-      - '.github/workflows/shellcheck.yml'
 
+permissions:
+  contents: read
+
+# A new push to a pull request cancels that pull request's older run. Pushes
+# to main each get their own group, so none of them is cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# The ruleset for main requires these checks by job name; renaming a job, or
+# filtering this workflow by path, would leave a required check pending.
 jobs:
   shellcheck:
     name: ShellCheck Analysis
@@ -31,15 +24,18 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Run ShellCheck
         uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38 # 2.0.0
         with:
+          version: 'v0.12.0'
           scandir: '.'
           severity: 'warning'
           format: 'gcc'
-          additional_files: 'zsh/zshenv zsh/zshrc zsh/profile-macos zsh/profile-linux zsh/profile-work zsh/aliases'
+          # Matched with `find -name`, so a path with a slash never matches.
+          # The action already finds zshrc and zprofile by itself.
+          additional_files: 'zshenv profile-* aliases'
 
   regression-tests:
     name: Regression tests (${{ matrix.os }})
@@ -52,7 +48,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Show bash version
         run: /bin/bash --version
@@ -62,3 +58,31 @@ jobs:
 
       - name: update.sh regression tests
         run: /bin/bash tests/update-regression.sh
+
+      - name: Claude hook tests
+        run: |
+          status=0
+          for test_file in claude/hooks/tests/*.test.sh; do
+            echo "== $test_file"
+            /bin/bash "$test_file" || status=1
+          done
+          exit "$status"
+
+      # Only the macOS runner is sure to have zsh.
+      - name: Parse zsh files
+        if: runner.os == 'macOS'
+        run: |
+          status=0
+          for file in zsh/*; do
+            zsh -n "$file" || status=1
+          done
+          exit "$status"
+
+      - name: Parse JSON files
+        if: runner.os == 'macOS'
+        run: |
+          status=0
+          while IFS= read -r file; do
+            jq empty "$file" || { echo "invalid JSON: $file"; status=1; }
+          done < <(git ls-files '*.json')
+          exit "$status"
