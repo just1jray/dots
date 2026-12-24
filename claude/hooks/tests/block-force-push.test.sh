@@ -156,6 +156,28 @@ got=$(verdict "$(bash_payload "git commit -m '$long'; git commit -m \"$long\"; g
 [[ $SECONDS -lt 10 ]] || got="$got after ${SECONDS}s"
 check deny 'after two very long commit messages' "$got"
 
+# The same limit for long commands made of many short pieces.
+many() {
+    printf "$1%.0s" {1..4000}
+}
+for long in "$(many 'echo push\n')" "$(many 'echo "a" push; ')" "# $(many 'push a b c ')" \
+    "cat >f <<EOF"$'\n'"$(many "it's a push\\n")"$'\n'EOF; do
+    SECONDS=0
+    got=$(verdict "$(bash_payload "$long"$'\n''git push --force')")
+    [[ $SECONDS -lt 10 ]] || got="$got after ${SECONDS}s"
+    check deny "after ${#long} characters starting ${long:0:12}" "$got"
+done
+
+# The hook reads long text in pieces. Quotes, escapes, and heredocs that cross
+# from one piece to the next must not change the verdict.
+for pad in 440 460 470 480 490 500 510; do
+    long=$(printf '%*s' "$pad" '' | tr ' ' x)
+    run deny "echo '$long' \"it's\" \$'it\\'s'; git push --force"
+    run allow "echo '$long; git push --force' \"$long; git push --force\""
+    run deny "cat <<EOF"$'\n'"$long"$'\n'"EOF"$'\n'"git push --force"
+    run allow "cat <<EOF"$'\n'"$long EOF"$'\n'"git push --force"$'\n'"EOF"
+done
+
 check allow 'non-Bash tool' "$(verdict '{"tool_name":"Edit","tool_input":{"file_path":"x"}}')"
 check allow 'empty command' "$(verdict '{"tool_name":"Bash","tool_input":{}}')"
 

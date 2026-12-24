@@ -52,11 +52,24 @@ deny() {
 # $(...), backticks, `sh -c` and `eval` arguments, and a heredoc fed to a shell.
 #
 # scan_text, parse, and the helpers below share variables through bash's
-# dynamic scope: SRC and POS belong to scan_text; words, word, in_word,
+# dynamic scope: SRC, POS, and REST belong to scan_text; words, word, in_word,
 # skip_word, heredocs, and shell_seen to the innermost parse.
 
 # Bytes, not characters: indexing a long string is much faster this way.
 LC_ALL=C
+
+# SRC is a short window on the text and REST is what follows it. Bash measures
+# the whole string each time it indexes one, so with a long command all in SRC
+# the hook would time out. Tops up the window so that at least 32 characters
+# follow POS, or all that are left.
+fill() {
+    # Length first: testing REST copies it, too slow to do for every character.
+    if [[ $((${#SRC} - POS)) -lt 32 ]] && [[ -n "$REST" ]]; then
+        SRC=${SRC:$POS}${REST:0:512}
+        REST=${REST:512}
+        POS=0
+    fi
+}
 
 # $1 is a wrapper's name. Moves i past its options, their values, and for
 # timeout the duration, to the command it runs.
@@ -195,10 +208,10 @@ read_heredoc_start() {
         strip=-
         POS=$((POS + 1))
     fi
-    while [[ "${SRC:$POS:1}" == [\ $'\t'] ]]; do
+    while fill && [[ "${SRC:$POS:1}" == [\ $'\t'] ]]; do
         POS=$((POS + 1))
     done
-    while [[ $POS -lt ${#SRC} ]]; do
+    while fill && [[ $POS -lt ${#SRC} ]]; do
         c=${SRC:$POS:1}
         case "$c" in
             [\"\'\\]) ;;
@@ -217,10 +230,18 @@ read_heredoc_bodies() {
     for entry in ${heredocs[@]+"${heredocs[@]}"}; do
         delim=${entry#-}
         body=""
-        while [[ $POS -lt ${#SRC} ]]; do
-            rest=${SRC:$POS}
-            line=${rest%%$'\n'*}
-            POS=$((POS + ${#line} + 1))
+        while fill && [[ $POS -lt ${#SRC} ]]; do
+            line=""
+            while fill && [[ $POS -lt ${#SRC} ]]; do
+                rest=${SRC:$POS}
+                rest=${rest%%$'\n'*}
+                line+=$rest
+                POS=$((POS + ${#rest}))
+                if [[ "${SRC:$POS:1}" == $'\n' ]]; then
+                    POS=$((POS + 1))
+                    break
+                fi
+            done
             if [[ "$entry" == -* ]]; then
                 while [[ "$line" == $'\t'* ]]; do
                     line=${line#?}
@@ -243,7 +264,7 @@ parse() {
     local close=$1 c next word="" in_word=0 skip_word=0 quoted=0 shell_seen=0
     local words=() heredocs=()
 
-    while [[ $POS -lt ${#SRC} ]]; do
+    while fill && [[ $POS -lt ${#SRC} ]]; do
         c=${SRC:$POS:1}
         next=${SRC:$((POS + 1)):1}
         POS=$((POS + 1))
@@ -308,8 +329,10 @@ parse() {
                 if [[ $in_word -eq 1 ]]; then
                     word+=$c
                 else
-                    while [[ $POS -lt ${#SRC} ]] && [[ "${SRC:$POS:1}" != $'\n' ]]; do
-                        POS=$((POS + 1))
+                    while fill && [[ $POS -lt ${#SRC} ]] && [[ "${SRC:$POS:1}" != $'\n' ]]; do
+                        next=${SRC:$POS}
+                        next=${next%%$'\n'*}
+                        POS=$((POS + ${#next}))
                     done
                 fi
                 ;;
@@ -346,9 +369,9 @@ parse() {
     end_command
 }
 
-# Appends everything up to a character matching $1 to word in one step. Going
-# one character at a time takes many seconds on a long commit message, and the
-# hook would time out.
+# Appends everything up to a character matching $1, or to the end of the
+# window, to word in one step. That is much faster than going one character at
+# a time.
 read_plain() {
     local rest=${SRC:$POS} plain
     # shellcheck disable=SC2295  # $1 is a pattern
@@ -361,8 +384,9 @@ read_plain() {
 # With $1, a backslash escapes the next character.
 read_single_quoted() {
     local c
-    while [[ $POS -lt ${#SRC} ]]; do
+    while fill && [[ $POS -lt ${#SRC} ]]; do
         read_plain "[\\\\']"
+        fill
         c=${SRC:$POS:1}
         POS=$((POS + 1))
         [[ "$c" != "'" ]] || break
@@ -401,8 +425,8 @@ read_redirection() {
 }
 
 scan_text() {
-    local SRC=$1 POS=0
-    [[ "$SRC" == *push* ]] || return 0
+    local SRC="" POS=0 REST=$1
+    [[ "$REST" == *push* ]] || return 0
     parse ""
 }
 
