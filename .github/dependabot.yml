@@ -1,0 +1,13 @@
+# Dependabot keeps the pinned GitHub Actions current. It tracks nothing else here.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # Wait a week before proposing a release, so a bad one can be withdrawn.
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
