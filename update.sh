@@ -487,7 +487,6 @@ relink_configs() {
             "$HOME/.claude/hooks"; then
             RELINK_FAILURES=$((RELINK_FAILURES + 1))
         fi
-        sync_agent_skills pull
     fi
 
     if [ "$LINK_CHANGES" -eq 0 ]; then
@@ -701,6 +700,10 @@ main() {
     echo
     if ! install_cursor_cli_config; then
         CONFIG_FAILURES=$((CONFIG_FAILURES + 1))
+    fi
+    # After Cursor config so ~/.cursor already exists when agent-skills links into it.
+    if profile_active "ai"; then
+        sync_agent_skills pull
     fi
     echo
     refresh_plugins
