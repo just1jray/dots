@@ -24,17 +24,6 @@
           }
         ]
       }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash '{{CLAUDE_HOOKS}}/stop-hook-git-check.sh'",
-            "timeout": 10
-          }
-        ]
-      }
     ]
   }
 }
