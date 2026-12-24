@@ -765,7 +765,8 @@ test_retired_hook_is_removed_and_user_hooks_survive() {
         {"type": "command", "command": "$hooks/guard.sh"}
       ]}
     ],
-    "Notification": []
+    "Notification": [],
+    "PreCompact": ["not a matcher group", null]
   }
 }
 EOF
@@ -784,7 +785,7 @@ EOF
         "the log should name the event and the command"
     assert_eq "false" "$("$JQ_BIN" '.hooks | has("Stop")' "$settings")" \
         "an event the removal emptied should go too"
-    kept=$("$JQ_BIN" -r '.hooks | del(.PostToolUse) | .[][].hooks[].command' "$settings")
+    kept=$("$JQ_BIN" -r '.hooks | del(.PostToolUse, .PreCompact) | .[][].hooks[].command' "$settings")
     assert_eq "bash $hooks/herdr-agent-state.sh
 bash ~/tools/stop-hook-git-check.sh
 $hooks/guard.sh --also $hooks/stop-hook-git-check.sh
@@ -794,6 +795,8 @@ $hooks/guard.sh
 bash '$hooks/block-force-push.sh'" "$kept" "every hook that is not a retired dots script must survive"
     assert_eq "[]" "$("$JQ_BIN" -c '.hooks.Notification' "$settings")" \
         "an event that was already empty is left alone"
+    assert_eq '["not a matcher group",null]' "$("$JQ_BIN" -c '.hooks.PreCompact' "$settings")" \
+        "an entry that is not a matcher group must not stop the merge"
     assert_eq "opus" "$("$JQ_BIN" -r .model "$settings")" "unrelated settings must be preserved"
 }
 

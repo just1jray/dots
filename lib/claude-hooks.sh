@@ -34,8 +34,8 @@ def is_retired:
 
 def drop_retired:
   with_entries(
-    if (.value | type) == "array" and any(.value[]; .hooks[]? | is_retired) then
-      .value |= [ .[] | if any(.hooks[]?; is_retired) then
+    if (.value | type) == "array" and any(.value[]; objects | .hooks[]? | is_retired) then
+      .value |= [ .[] | if any(objects | .hooks[]?; is_retired) then
                           .hooks |= map(select(is_retired | not)) | select((.hooks | length) > 0)
                         else . end ]
       | select((.value | length) > 0)
@@ -74,7 +74,7 @@ def managed_name:
 _claude_retired_entries() {
     jq -r --arg dir "$2" --arg retired "$CLAUDE_RETIRED_HOOKS" "$_CLAUDE_RETIRED_JQ"'
         (.hooks // {}) | to_entries[] | .key as $event
-        | .value | arrays | .[] | .hooks[]? | select(is_retired) | "\($event): \(.command)"
+        | .value | arrays | .[] | objects | .hooks[]? | select(is_retired) | "\($event): \(.command)"
         ' "$1" 2>/dev/null
 }
 
