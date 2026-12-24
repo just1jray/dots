@@ -295,17 +295,18 @@ build_usage_bar() {
 }
 
 format_reset_time() {
-    local iso="$1" style="$2" stripped epoch
+    local iso="$1" style="$2" stripped epoch out
     [[ -z "$iso" || "$iso" == "null" ]] && return
     stripped="${iso%%.*}"; stripped="${stripped%%Z}"
     epoch=$(TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%S" "$stripped" +%s 2>/dev/null || date -d "$iso" +%s 2>/dev/null || true)
     [[ -z "$epoch" ]] && return
+    # Test each date on its own: at the end of a pipeline its failure is lost.
     if [[ "$style" == "time" ]]; then
-        date -j -r "$epoch" +"%l:%M%p" 2>/dev/null | sed 's/^ //; s/\.//g' | tr '[:upper:]' '[:lower:]' || \
-        date -d "@$epoch" +"%l:%M%P" 2>/dev/null | sed 's/^ //'
+        out=$(date -j -r "$epoch" +"%l:%M%p" 2>/dev/null || date -d "@$epoch" +"%l:%M%p" 2>/dev/null)
+        printf '%s\n' "$out" | sed 's/^ //; s/\.//g' | tr '[:upper:]' '[:lower:]'
     else
-        date -j -r "$epoch" +"%m-%e" 2>/dev/null | sed 's/^0//; s/ //' || \
-        date -d "@$epoch" +"%m-%-d" 2>/dev/null | sed 's/^0//'
+        out=$(date -j -r "$epoch" +"%m-%e" 2>/dev/null || date -d "@$epoch" +"%m-%e" 2>/dev/null)
+        printf '%s\n' "$out" | sed 's/^0//; s/ //'
     fi
 }
 

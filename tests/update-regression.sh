@@ -535,6 +535,29 @@ test_ai_relink_registers_hooks() {
         fail "a second merge must leave settings.json unchanged"
 }
 
+# Relinking the hooks directory leaves an untracked hook behind in the old
+# checkout, so its script is missing from the new one. It is still the user's.
+test_update_removes_only_the_retired_hook() {
+    new_case retired-hook
+    local old_root="$CASE_ROOT/old-dots" settings="$HOME/.claude/settings.json"
+    make_old_checkout "$old_root"
+    mkdir -p "$old_root/claude/hooks" "$HOME/.claude"
+    : >"$old_root/claude/hooks/herdr-agent-state.sh"
+    ln -s "$old_root/claude/hooks" "$HOME/.claude/hooks"
+    printf '{"hooks":{"Stop":[{"hooks":[%s,%s]}]}}\n' \
+        "{\"type\":\"command\",\"command\":\"bash '$HOME/.claude/hooks/stop-hook-git-check.sh'\"}" \
+        "{\"type\":\"command\",\"command\":\"bash $HOME/.claude/hooks/herdr-agent-state.sh\"}" >"$settings"
+
+    run_update --profile ai
+
+    assert_eq "0" "$UPDATE_STATUS" "removing a retired hook should succeed"
+    [ ! -e "$HOME/.claude/hooks/herdr-agent-state.sh" ] || fail "this case needs a missing script"
+    assert_eq "bash $HOME/.claude/hooks/herdr-agent-state.sh" \
+        "$("$JQ_BIN" -r '.hooks.Stop[].hooks[].command' "$settings")" \
+        "only the retired hook should be removed"
+    assert_contains "Removed retired hook from Stop" "$OUTPUT" "the removal should be logged"
+}
+
 test_ai_update_installs_agent_skills() {
     new_case agent-skills
     AGENT_SKILLS_DIR="$CASE_ROOT/agent-skills"
@@ -742,6 +765,157 @@ test_mac_update_is_quiet_about_rex_setup() {
     assert_not_contains "Settings > Server > Tailscale" "$OUTPUT" "update should not repeat the setup steps"
 }
 
+test_regular_file_is_left_alone() {
+    new_case regular-file
+    printf 'my zshrc\n' >"$HOME/.zshrc"
+
+    run_update --profile minimal
+
+    assert_eq "0" "$UPDATE_STATUS" "an existing regular file is not a failure"
+    [ ! -L "$HOME/.zshrc" ] || fail "update must not replace a regular file with a link"
+    assert_eq "my zshrc" "$(cat "$HOME/.zshrc")" "update must not change the file"
+    assert_contains "Leaving existing non-symlink in place: $HOME/.zshrc" "$OUTPUT" \
+        "the skipped file should be reported"
+}
+
+# Every path under $HOME with its mode, size, time, and link target, then a
+# checksum of every file.
+snapshot_home() {
+    ls -lAR "$HOME"
+    (cd "$HOME" && find . -type f -exec cksum {} + | sort)
+}
+
+test_update_dry_run_leaves_home_identical() {
+    new_case dry-run-home
+    local old_root="$CASE_ROOT/old-dots"
+    make_old_checkout "$old_root"
+    mkdir -p "$HOME/.claude" "$HOME/.local/share/zinit/completions"
+    ln -s "$old_root/zsh/zshrc" "$HOME/.zshrc"
+    ln -s "$CASE_ROOT/gone" "$HOME/.local/share/zinit/completions/_gone"
+    printf 'my gitconfig\n' >"$HOME/.gitconfig"
+    printf '{"model": "opus"}\n' >"$HOME/.claude/settings.json"
+    snapshot_home >"$CASE_ROOT/before"
+
+    run_update --dry-run --profile full
+
+    assert_eq "0" "$UPDATE_STATUS" "the dry run should succeed"
+    snapshot_home >"$CASE_ROOT/after"
+    cmp -s "$CASE_ROOT/before" "$CASE_ROOT/after" || fail "a dry run must leave HOME unchanged"
+}
+
+# A clone of this tree with a local bare remote that is one commit ahead (it
+# changes README.md). Uses the real git, with no user or system config.
+make_clone_behind_remote() {
+    rm "$FAKE_BIN/git"
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
+    export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
+    CLONE="$CASE_ROOT/clone"
+    local seed="$CASE_ROOT/seed"
+    mkdir "$seed"
+    cp -R "$REPO_ROOT/." "$seed"
+    rm -rf "$seed/.git"
+    git -C "$seed" init -q -b main
+    git -C "$seed" add -A
+    git -C "$seed" commit -q -m one
+    git clone -q --bare "$seed" "$CASE_ROOT/remote.git"
+    git clone -q "$CASE_ROOT/remote.git" "$CLONE"
+    printf 'from the remote\n' >>"$seed/README.md"
+    git -C "$seed" commit -q -a -m two
+    git -C "$seed" push -q "$CASE_ROOT/remote.git" main
+    REMOTE_HEAD=$(git -C "$seed" rev-parse HEAD)
+}
+
+run_clone_update() {
+    set +e
+    "$BASH" "$CLONE/update.sh" "$@" >"$OUTPUT" 2>&1
+    UPDATE_STATUS=$?
+    set -e
+}
+
+test_pull_keeps_a_dirty_tree() {
+    new_case dirty-tree
+    make_clone_behind_remote
+    printf 'my edit\n' >>"$CLONE/Brewfile"
+    printf 'my file\n' >"$CLONE/untracked"
+
+    run_clone_update --profile minimal
+
+    assert_eq "0" "$UPDATE_STATUS" "edits the pull does not touch should not stop it"
+    assert_eq "$REMOTE_HEAD" "$(git -C "$CLONE" rev-parse HEAD)" "the clone should fast-forward"
+    assert_contains "my edit" "$CLONE/Brewfile" "an uncommitted edit should survive"
+    assert_eq "my file" "$(cat "$CLONE/untracked")" "an untracked file should survive"
+
+    new_case dirty-tree-conflict
+    make_clone_behind_remote
+    local before
+    before=$(git -C "$CLONE" rev-parse HEAD)
+    printf 'my edit\n' >>"$CLONE/README.md"
+
+    run_clone_update --profile minimal
+
+    assert_eq "1" "$UPDATE_STATUS" "a pull blocked by local edits should be reported"
+    assert_contains "Update finished with failures: git pull" "$OUTPUT" "the summary should name the pull"
+    assert_eq "$before" "$(git -C "$CLONE" rev-parse HEAD)" "HEAD should not move"
+    assert_contains "my edit" "$CLONE/README.md" "the edit that blocked the pull should survive"
+    [ -L "$HOME/.zshrc" ] || fail "relinking should still run after a failed pull"
+}
+
+test_pull_keeps_a_diverged_branch() {
+    new_case diverged
+    make_clone_behind_remote
+    local before
+    printf 'my commit\n' >>"$CLONE/Brewfile"
+    git -C "$CLONE" commit -q -a -m local
+    before=$(git -C "$CLONE" rev-parse HEAD)
+
+    run_clone_update --profile minimal
+
+    assert_eq "1" "$UPDATE_STATUS" "a diverged branch should be reported"
+    assert_contains "Update finished with failures: git pull" "$OUTPUT" "the summary should name the pull"
+    assert_eq "$before" "$(git -C "$CLONE" rev-parse HEAD)" \
+        "a local commit must not be merged, rebased, or dropped"
+    assert_eq "" "$(git -C "$CLONE" status --porcelain)" "the tree should stay clean"
+}
+
+test_dots_root_follows_links_to_the_clone() {
+    new_case dots-root
+    local clone="$CASE_ROOT/some/clone"
+    make_old_checkout "$clone"
+    # shellcheck source=lib/dots-root.sh
+    source "$REPO_ROOT/lib/dots-root.sh"
+    unset DOTS_DIR
+
+    ln -s "$clone/zsh/zshrc" "$HOME/.zshrc"
+    assert_eq "$clone" "$(dots_root)" "the zshrc link should lead to the clone"
+
+    rm "$HOME/.zshrc"
+    mkdir -p "$HOME/.config/zsh"
+    ln -s "$clone/zsh/aliases" "$HOME/.config/zsh/aliases"
+    assert_eq "$clone" "$(dots_root)" "the aliases link should lead to the clone"
+
+    rm "$HOME/.config/zsh/aliases"
+    assert_eq "$HOME/Developer/src/dots" "$(dots_root)" "with no links the default applies"
+}
+
+test_only_dangling_completions_are_removed() {
+    new_case completions
+    local zinit="$HOME/.local/share/zinit"
+    mkdir -p "$zinit/zinit.git" "$zinit/completions"
+    : >"$zinit/zinit.git/zinit.zsh"
+    : >"$zinit/zinit.git/_good"
+    : >"$zinit/completions/_plain"
+    ln -s "$zinit/zinit.git/_good" "$zinit/completions/_good"
+    ln -s "$zinit/zinit.git/_gone" "$zinit/completions/_gone"
+
+    run_update --profile minimal
+
+    assert_eq "0" "$UPDATE_STATUS" "the refresh should succeed"
+    [ ! -L "$zinit/completions/_gone" ] || fail "a dangling completion link should be removed"
+    [ -L "$zinit/completions/_good" ] || fail "a working completion link must stay"
+    [ -f "$zinit/completions/_plain" ] || fail "a regular completion file must stay"
+}
+
 tests=(
     test_unrelated_symlink_is_preserved
     test_old_checkout_is_detected_and_relinked
@@ -750,6 +924,12 @@ tests=(
     test_resolving_claude_parent_is_used
     test_btop_old_checkout_is_detected_and_relinked
     test_relink_failures_are_aggregated
+    test_regular_file_is_left_alone
+    test_update_dry_run_leaves_home_identical
+    test_pull_keeps_a_dirty_tree
+    test_pull_keeps_a_diverged_branch
+    test_dots_root_follows_links_to_the_clone
+    test_only_dangling_completions_are_removed
     test_stale_managed_child_is_pruned
     test_links_to_removed_zsh_profiles_are_pruned
     test_neovim_refresh_failure_is_aggregated
@@ -767,6 +947,7 @@ tests=(
     test_update_cursor_failure_is_aggregated
     test_update_dry_run_is_noninteractive_on_linux_and_darwin
     test_ai_relink_registers_hooks
+    test_update_removes_only_the_retired_hook
     test_ai_update_installs_agent_skills
     test_invalid_settings_json_is_a_relink_failure
     test_pull_that_changes_updater_reexecs_once

@@ -266,6 +266,10 @@ check_requirements() {
     # jq registers the Claude Code hooks in settings.json
     if profile_active "ai" && ! command_exists jq; then
         missing_commands+=("jq")
+        # A dry run installs nothing, so jq may still be on its way.
+        if [ "$DRY_RUN" = false ]; then
+            record_failure "jq is missing, so Claude hooks and Cursor CLI config were not set up"
+        fi
     fi
 
     if profile_active "full" && command_exists nvim && ! nvim_version_ok; then
@@ -419,11 +423,13 @@ install_tmux_plugins() {
 # $2 is the repo-relative source: a symlink into a dots checkout at that path
 # is ours and is simply removed; any other symlink is backed up like a file.
 # $3 puts the backup in that directory instead of next to the original.
+# Sets BACKUP_PATH to the backup it made (or would make), else to nothing.
 backup_config_file() {
     local file="$1"
     local rel="${2:-}"
     local backup_dir="${3:-}"
     local kind suffix backup_path
+    BACKUP_PATH=""
 
     if [ -L "$file" ]; then
         if [ -n "$rel" ] && checkout_root_for_link "$file" "$rel" >/dev/null; then
@@ -464,6 +470,8 @@ backup_config_file() {
     else
         backup_path="${file}.${suffix}_$(date +%F_%H-%M-%S)"
     fi
+
+    BACKUP_PATH=$backup_path
 
     if [ "$DRY_RUN" = true ]; then
         log_info "Would backup $kind: $file → $backup_path"
@@ -530,18 +538,59 @@ link_item() {
     return 1
 }
 
+# Names in ~/.claude/hooks that linking the directory takes away: files dots
+# does not ship, or ships with other contents. A link into a dots checkout
+# holds dots' own files and is skipped.
+list_user_hooks() {
+    local hooks_dir="$HOME/.claude/hooks"
+    local path name names=""
+
+    if checkout_root_for_link "$hooks_dir" "claude/hooks" >/dev/null; then
+        return 0
+    fi
+    for path in "$hooks_dir"/*; do
+        [ -e "$path" ] || continue
+        name=$(basename "$path")
+        if [ -d "$path" ]; then
+            [ -d "$REPO_DIR/claude/hooks/$name" ] && continue
+        elif cmp -s "$path" "$REPO_DIR/claude/hooks/$name"; then
+            continue
+        fi
+        names="$names $name"
+    done
+    printf '%s\n' "${names# }"
+}
+
+# $1 is what list_user_hooks printed before the directory was replaced.
+warn_user_hooks() {
+    if [ "$DRY_RUN" = true ]; then
+        log_warning "Your hooks would stop running: $1"
+        return 0
+    fi
+    log_warning "Your hooks no longer run: $1"
+    if [ -n "$BACKUP_PATH" ]; then
+        log_info "  Copy them from $BACKUP_PATH to another directory and point ~/.claude/settings.json there."
+    fi
+}
+
 # Link config files listed in lib/links.sh
 link_config_files() {
     log_info "Linking configuration files..."
 
-    local table profile kind rel target_path
+    local table profile kind rel target_path user_hooks
     local link_failures=0
 
     table=$(dots_link_table)
     while IFS='|' read -r profile kind rel target_path; do
         profile_active "$profile" || continue
+        user_hooks=""
+        if [ "$rel" = claude/hooks ]; then
+            user_hooks=$(list_user_hooks)
+        fi
         if ! link_item "$REPO_DIR/$rel" "$target_path" "$rel" "$kind"; then
             link_failures=$((link_failures + 1))
+        elif [ -n "$user_hooks" ]; then
+            warn_user_hooks "$user_hooks"
         fi
     done <<< "$table"
 
@@ -774,6 +823,7 @@ install_font() {
         else
             if ! command_exists unzip; then
                 log_error "unzip command not found. Cannot extract font archive."
+                record_failure "JetBrains Mono Nerd Font"
                 return
             fi
 
@@ -793,6 +843,7 @@ install_font() {
                 fi
             else
                 log_error "Neither curl nor wget found. Cannot download font."
+                record_failure "JetBrains Mono Nerd Font"
                 rm -rf "$temp_dir"
                 return
             fi
@@ -812,19 +863,25 @@ install_font() {
                         log_success "Installed $fonts_copied JetBrains Mono Nerd Font files to $font_dir"
                     else
                         log_error "No font files found in archive"
+                        record_failure "JetBrains Mono Nerd Font"
                     fi
 
                     # On Linux, refresh font cache
                     if [[ "$(uname)" == "Linux" ]] && command_exists fc-cache; then
                         log_info "Updating font cache..."
-                        fc-cache -fv >/dev/null 2>&1
-                        log_success "Font cache updated."
+                        if fc-cache -fv >/dev/null 2>&1; then
+                            log_success "Font cache updated."
+                        else
+                            log_warning "Could not refresh the font cache. Run 'fc-cache -f' to see why."
+                        fi
                     fi
                 else
                     log_error "Failed to extract font archive."
+                    record_failure "JetBrains Mono Nerd Font"
                 fi
             else
                 log_error "Failed to download font archive."
+                record_failure "JetBrains Mono Nerd Font"
             fi
 
             rm -rf "$temp_dir"
@@ -863,6 +920,24 @@ find_brew() {
         done
     fi
     return 1
+}
+
+# A Homebrew that is installed but not on PATH yet (a new Mac before its first
+# new shell) would hide everything it installs from the rest of this run.
+# Linux uses Homebrew only with --brew.
+add_brew_to_path() {
+    local brew_bin prefix
+    if command_exists brew; then
+        return 0
+    fi
+    if [ "$(uname)" != "Darwin" ] && [ "$INSTALL_BREW" = false ]; then
+        return 0
+    fi
+    brew_bin=$(find_brew) || return 0
+    prefix=$(dirname "$(dirname "$brew_bin")")
+    PATH="$prefix/bin:$prefix/sbin:$PATH"
+    export PATH
+    log_info "Using Homebrew at $prefix; it was not on PATH."
 }
 
 # Linux shells source Linuxbrew only after this marker exists, or DOTS_USE_BREW=1.
@@ -1201,6 +1276,7 @@ main() {
     log_info "Active profiles: ${PROFILES[*]}"
     echo
 
+    add_brew_to_path
     install_brew_packages
     if ! install_profile_packages; then
         PACKAGE_INSTALL_FAILED=true

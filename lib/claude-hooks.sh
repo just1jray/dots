@@ -12,6 +12,35 @@
 # forms of one command match, and are replaced on every merge so timeout and
 # matcher changes propagate. Every other entry is left as it is. The merge is
 # idempotent for any event type.
+#
+# Before merging, entries for the scripts in CLAUDE_RETIRED_HOOKS are removed.
+# An entry matches only when its whole command is one dots could have written:
+# the script in the hooks directory, optionally run by bash, and nothing else.
+# A script that is merely missing proves nothing: the user's own hooks can be
+# in a backup, or left behind in another checkout.
+
+# Hook scripts dots used to ship. Add the name here when deleting one.
+CLAUDE_RETIRED_HOOKS="stop-hook-git-check.sh"
+
+# $dir is the hooks directory, $retired the names above.
+# shellcheck disable=SC2016
+_CLAUDE_RETIRED_JQ='
+def is_retired:
+  type == "object" and (.command | type) == "string" and
+  (.command | split("\"") | join("") | split("'"'"'") | join("") | ltrimstr("bash ")
+   | IN(($retired | split(" ")[]) as $name
+        | ($dir, "~/.claude/hooks", "$HOME/.claude/hooks", "${HOME}/.claude/hooks")
+        | . + "/" + $name));
+
+def drop_retired:
+  with_entries(
+    if (.value | type) == "array" and any(.value[]; objects | .hooks[]? | is_retired) then
+      .value |= [ .[] | if any(objects | .hooks[]?; is_retired) then
+                          .hooks |= map(select(is_retired | not)) | select((.hooks | length) > 0)
+                        else . end ]
+      | select((.value | length) > 0)
+    else . end);
+'
 
 # $dir is the hooks directory, $frag the slurped fragment; input is settings.
 # shellcheck disable=SC2016
@@ -27,7 +56,7 @@ def managed_name:
 ($frag[0].hooks
  | walk(if type == "string" then split("{{CLAUDE_HOOKS}}") | join($dir) else . end)
 ) as $add
-| .hooks = (.hooks // {})
+| .hooks = (.hooks // {} | drop_retired)
 | reduce ($add | to_entries[]) as $evt (.;
     [$evt.value[].hooks[]? | managed_name | select(. != null)] as $names
     | .hooks[$evt.key] = (
@@ -40,13 +69,22 @@ def managed_name:
         + $evt.value))
 '
 
+# Print "<event>: <command>" for each retired entry in $1. $2 is the hooks
+# directory.
+_claude_retired_entries() {
+    jq -r --arg dir "$2" --arg retired "$CLAUDE_RETIRED_HOOKS" "$_CLAUDE_RETIRED_JQ"'
+        (.hooks // {}) | to_entries[] | .key as $event
+        | .value | arrays | .[] | objects | .hooks[]? | select(is_retired) | "\($event): \(.command)"
+        ' "$1" 2>/dev/null
+}
+
 # $1 fragment, $2 settings.json, $3 installed hooks directory.
 # Returns 1 when the merge could not be done; settings.json is then untouched.
 merge_claude_hooks() {
     local fragment="$1"
     local settings="$2"
     local hooks_dir="$3"
-    local merged backup
+    local merged backup entry retired=""
 
     [ -f "$fragment" ] || return 0
 
@@ -65,7 +103,14 @@ merge_claude_hooks() {
         return 1
     fi
 
+    if [ -e "$settings" ]; then
+        retired=$(_claude_retired_entries "$settings" "$hooks_dir") || retired=""
+    fi
+
     if [ "${DRY_RUN:-false}" = true ]; then
+        while IFS= read -r entry; do
+            [ -z "$entry" ] || log_info "Would remove retired hook from $entry"
+        done <<<"$retired"
         log_info "Would merge hook config from $fragment into $settings"
         return 0
     fi
@@ -76,10 +121,12 @@ merge_claude_hooks() {
     fi
 
     if [ -e "$settings" ]; then
-        jq --arg dir "$hooks_dir" --slurpfile frag "$fragment" "$_CLAUDE_HOOKS_JQ" \
+        jq --arg dir "$hooks_dir" --arg retired "$CLAUDE_RETIRED_HOOKS" \
+            --slurpfile frag "$fragment" "$_CLAUDE_RETIRED_JQ$_CLAUDE_HOOKS_JQ" \
             "$settings" >"$merged" 2>/dev/null
     else
-        echo '{}' | jq --arg dir "$hooks_dir" --slurpfile frag "$fragment" "$_CLAUDE_HOOKS_JQ" \
+        echo '{}' | jq --arg dir "$hooks_dir" --arg retired "$CLAUDE_RETIRED_HOOKS" \
+            --slurpfile frag "$fragment" "$_CLAUDE_RETIRED_JQ$_CLAUDE_HOOKS_JQ" \
             >"$merged" 2>/dev/null
     fi || {
         log_warning "Failed to merge hook config into $settings"
@@ -116,5 +163,8 @@ merge_claude_hooks() {
         return 1
     fi
     rm -f "$merged"
+    while IFS= read -r entry; do
+        [ -z "$entry" ] || log_info "Removed retired hook from $entry"
+    done <<<"$retired"
     log_success "Merged Claude hook config into $settings"
 }

@@ -263,8 +263,8 @@ The device name and allow flag stick: later setup and update runs keep what the 
 The dotfiles include Claude Code configuration in `claude/`. Skills live in the separate [agent-skills](https://github.com/just1jray/agent-skills) repo so every agent shares them:
 
 - 🪝 **claude/hooks/** - Custom hook scripts
-  - `stop-hook-git-check.sh` - Git safety hook that prevents closing sessions with uncommitted/unpushed changes
-    - To leave intentional local edits uncommitted, list their paths (one per line, relative to the repo root, globs and `#` comments allowed) in `.claude-stop-hook-ignore` (committed, shared by every clone) or `.git/info/stop-hook-ignore` (this clone only)
+  - `block-force-push.sh` - PreToolUse hook that denies force pushes
+  - `shellcheck.sh` - PostToolUse hook that runs ShellCheck on edited shell scripts
 - 📜 **claude/scripts/** - Helper scripts (e.g., `context-bar.sh`)
 - 🧠 **Skills** - installed from agent-skills by `setup.sh` / `update.sh` (see its README)
 - 🏠 **llm/devices.env.template** - Device inventory template for the homelab skills
