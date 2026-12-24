@@ -680,7 +680,7 @@ test_claude_hook_merge_replaces_managed_entries() {
       ]}
     ],
     "Stop": [
-      {"hooks": [{"type": "command", "command": "bash '{{CLAUDE_HOOKS}}/stop-hook-git-check.sh'"}]}
+      {"hooks": [{"type": "command", "command": "bash '{{CLAUDE_HOOKS}}/session-end.sh'"}]}
     ]
   }
 }
@@ -726,10 +726,78 @@ EOF
     assert_eq "bash ~/tools/block-force-push.sh" \
         "$(jq -r '[.hooks.PreToolUse[] | select(.matcher == "Read")][0].hooks[0].command' "$settings")" \
         "a same-named script outside the hooks directory is not managed"
-    assert_eq "bash '$installed_hooks/stop-hook-git-check.sh'" \
+    assert_eq "bash '$installed_hooks/session-end.sh'" \
         "$(jq -r '.hooks.Stop[0].hooks[0].command' "$settings")" \
         "any event type should merge"
     ls "$settings".old_* >/dev/null 2>&1 || fail "settings.json should be backed up before writing"
+}
+
+# Every form dots has written the retired Stop hook in, mixed with user hooks
+# that look stale or managed but are not on the retired list.
+test_retired_hook_is_removed_and_user_hooks_survive() {
+    new_case hook-retired
+    fake_agent_skills
+    local hooks="$HOME/.claude/hooks" settings="$HOME/.claude/settings.json" kept
+    mkdir -p "$hooks"
+    printf 'exit 2\n' >"$hooks/guard.sh"
+    cat >"$settings" <<EOF
+{
+  "model": "opus",
+  "hooks": {
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "bash '$hooks/stop-hook-git-check.sh'", "timeout": 10}]}
+    ],
+    "SubagentStop": [
+      {"hooks": [
+        {"type": "command", "command": "~/.claude/hooks/stop-hook-git-check.sh"},
+        {"type": "command", "command": "bash $hooks/herdr-agent-state.sh"}
+      ]}
+    ],
+    "SessionEnd": [
+      {"hooks": [{"type": "command", "command": "bash \\"\$HOME/.claude/hooks/stop-hook-git-check.sh\\""}]},
+      {"hooks": [{"type": "command", "command": "bash ~/tools/stop-hook-git-check.sh"}]},
+      {"hooks": [{"type": "command", "command": "$hooks/guard.sh --also $hooks/stop-hook-git-check.sh"}]}
+    ],
+    "PreToolUse": [
+      {"matcher": "Bash", "hooks": [
+        {"type": "command", "command": "bash $hooks/guard.sh --log $hooks/guard.log"},
+        {"type": "command", "command": "$hooks/guard.sh; exit 0"},
+        {"type": "command", "command": "$hooks/guard.sh"}
+      ]}
+    ],
+    "Notification": [],
+    "PreCompact": ["not a matcher group", null]
+  }
+}
+EOF
+
+    run_setup --dry-run --profile ai
+    assert_eq "3" "$(count_matches "Would remove retired hook" "$OUTPUT")" \
+        "a dry run should name each entry it would remove"
+    assert_contains "stop-hook-git-check.sh" "$settings" "a dry run must not remove anything"
+
+    # Setup moves the user's hooks directory aside, so guard.sh is now missing.
+    run_setup --profile ai
+
+    [ ! -e "$hooks/guard.sh" ] || fail "this case needs guard.sh to have moved to the backup"
+    assert_eq "3" "$(count_matches "Removed retired hook" "$OUTPUT")" "each removal should be logged"
+    assert_contains "Removed retired hook from Stop: bash '$hooks/stop-hook-git-check.sh'" "$OUTPUT" \
+        "the log should name the event and the command"
+    assert_eq "false" "$("$JQ_BIN" '.hooks | has("Stop")' "$settings")" \
+        "an event the removal emptied should go too"
+    kept=$("$JQ_BIN" -r '.hooks | del(.PostToolUse, .PreCompact) | .[][].hooks[].command' "$settings")
+    assert_eq "bash $hooks/herdr-agent-state.sh
+bash ~/tools/stop-hook-git-check.sh
+$hooks/guard.sh --also $hooks/stop-hook-git-check.sh
+bash $hooks/guard.sh --log $hooks/guard.log
+$hooks/guard.sh; exit 0
+$hooks/guard.sh
+bash '$hooks/block-force-push.sh'" "$kept" "every hook that is not a retired dots script must survive"
+    assert_eq "[]" "$("$JQ_BIN" -c '.hooks.Notification' "$settings")" \
+        "an event that was already empty is left alone"
+    assert_eq '["not a matcher group",null]' "$("$JQ_BIN" -c '.hooks.PreCompact' "$settings")" \
+        "an entry that is not a matcher group must not stop the merge"
+    assert_eq "opus" "$("$JQ_BIN" -r .model "$settings")" "unrelated settings must be preserved"
 }
 
 test_invalid_settings_json_does_not_abort() {
@@ -1194,6 +1262,7 @@ tests=(
     test_old_nvim_is_flagged
     test_claude_hook_merge_is_idempotent
     test_claude_hook_merge_replaces_managed_entries
+    test_retired_hook_is_removed_and_user_hooks_survive
     test_invalid_settings_json_does_not_abort
     test_ai_setup_installs_agent_skills
     test_missing_agent_skills_is_only_a_warning
