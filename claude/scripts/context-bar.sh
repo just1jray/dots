@@ -1,5 +1,5 @@
 #!/bin/bash
-# No set -euo pipefail: status line must never crash — graceful degradation only.
+# invariant-waiver: strict-mode: status line must never crash — graceful degradation only.
 
 # Cursor CLI passes --cursor; Claude.ai subscription usage is meaningless there.
 HOST="claude"
