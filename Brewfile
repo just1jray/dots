@@ -57,7 +57,7 @@ if OS.mac?
   cask "claude"
   cask "chatgpt"
   cask "codex"
-  cask "cursor"
+  cask "grok-build-app" # formerly the cursor cask
   cask "ollama-app"
   cask "grok-bot"
 end

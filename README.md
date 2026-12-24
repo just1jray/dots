@@ -14,7 +14,7 @@ Used across various platforms for various things.
 
 - 🎨 **Catppuccin Mocha theme** across Ghostty, Starship, fzf, and Neovim on every OS
 - ⚙️ **Automated setup** with intelligent backup and symlink management
-- 💻 **Platform-specific profiles** for macOS and Linux
+- 💻 **One config for macOS and Linux**, with a machine-local file for the rest
 - 🚀 **Modern tooling** with Starship prompt, Zinit plugin manager, and NVChad
 - ⌨️ **Vi mode** keybindings in zsh for modal editing
 - 🐂 **[herdr](https://herdr.dev)** as the daily agent/terminal workspace (Brewfile); tmux config remains for `full` when you still want it
@@ -30,7 +30,7 @@ Used across various platforms for various things.
 - 📥 **curl** or **wget** - For downloading plugins
 
 **🍎 macOS:**
-- 🍺 **[Homebrew](https://brew.sh/)** - Package manager for Apple Silicon (`/opt/homebrew`) and Intel (`/usr/local`). The curated `Brewfile` installs daily-driver apps via `./setup.sh --brew` or `brew bundle`. Profile setup itself only installs zsh, git, and Starship (plus Neovim, tmux, and a font for `full`).
+- 🍺 **[Homebrew](https://brew.sh/)** - Package manager for Apple Silicon (`/opt/homebrew`) and Intel (`/usr/local`). The curated `Brewfile` installs daily-driver apps via `./setup.sh --brew` or `brew bundle`. The profiles install only the packages listed under [Setup Script Options](#%EF%B8%8F-setup-script-options).
 
 **Recommended:**
 - 👻 **[Ghostty](https://ghostty.org/)** - Fast, feature-rich terminal emulator
@@ -87,29 +87,21 @@ cd ~/Developer/src/dots
 ### 🎛️ Setup Script Options
 
 ```bash
-./setup.sh [options]
+./setup.sh --help                            # every option and profile
+./setup.sh --dry-run                         # preview, change nothing
+./setup.sh --profile minimal --profile ai    # profiles stack
+```
 
-Options:
-  -h, --help              Show help message
-  -f, --force             Force overwrite without backup
-  -n, --dry-run           Preview changes without applying
-  -s, --skip-plugins      Skip plugin installation
-  -c, --check-nvchad      Check NVChad installation status
-  -i, --install-font      Install JetBrains Mono Nerd Font
-  -y, --yes               Continue when commands are missing (no prompt)
-  -b, --brew              Install the Brewfile with Homebrew. On Linux this chooses Linuxbrew
-  -p, --profile <name>    Install a specific profile (repeatable, stackable)
+| Profile | Sets up | Installs if missing |
+| --- | --- | --- |
+| `minimal` (default) | zsh, Starship, git, Ghostty | zsh, git, Starship, fzf, zoxide, eza |
+| `ai` | Claude Code config, agent skills, Cursor CLI | jq |
+| `remote` | Rex and its own Tailscale device | see [Rex](#-rex) |
+| `full` | all of the above, plus vim, tmux, Neovim, opencode, btop | also Neovim, tmux, and JetBrains Mono Nerd Font |
 
-Profiles:
-  minimal   Shell essentials: zsh, starship, git, ghostty (default)
-  ai        AI tools: Claude Code config, agent skills, Cursor CLI
-  full      Everything: minimal, ai, and remote, plus vim, tmux, Neovim, opencode, and a Nerd Font
-  remote    Remote access: Rex and its own Tailscale device
-
-`minimal` installs zsh, git, and Starship. `full` also installs Neovim, tmux, and JetBrains Mono Nerd Font. pyenv, nvm, Bun, Claude, and Ghostty stay optional. macOS uses Homebrew (Apple Silicon or Intel). Linux uses apt (as root, or through `sudo`; a non-terminal run needs passwordless `sudo`), or Linuxbrew only when `--brew` is passed. Starship is not in Debian or Ubuntu repositories, so setup installs it with the official installer into `~/.local/bin`.
+pyenv, nvm, Bun, Claude, and Ghostty stay optional. macOS uses Homebrew (Apple Silicon or Intel). Linux uses apt (as root, or through `sudo`; a non-terminal run needs passwordless `sudo`), or Linuxbrew only when `--brew` is passed. Starship is not in Debian or Ubuntu repositories, so setup installs it with the official installer into `~/.local/bin`.
 
 Setup exits `1` when a required profile package could not be installed on any OS (a failed `brew install`, a failed `apt-get install`, or a failed fallback installer). Every other step still runs first. A missing package manager is only a warning; install it and re-run.
-```
 
 ### 🔄 Update
 
@@ -161,7 +153,7 @@ The `dots` shortcut jumps to the linked clone. It uses `~/Developer/src/dots` on
 
 ### 📋 What the Setup Script Does
 
-0. 📦 **Installs profile packages**. `minimal`: zsh, git, Starship. `full`: also Neovim, tmux, and a Nerd Font. macOS uses Homebrew. Linux uses apt, or Linuxbrew only with `--brew`.
+0. 📦 **Installs profile packages** (see the table above). macOS uses Homebrew. Linux uses apt, or Linuxbrew only with `--brew`.
 1. 🍺 **Installs Homebrew packages** from `Brewfile` (only with `--brew`)
 2. 🦖 **Installs Rex and its Tailscale device** for `remote` and `full`. See [Rex](#-rex)
 3. 📁 **Creates necessary directories** for configs and plugins
@@ -180,15 +172,13 @@ The `dots` shortcut jumps to the linked clone. It uses `~/Developer/src/dots` on
 7. 🔌 **Installs Zinit** plugin manager for zsh (shallow clone, on first shell launch)
 8. 📝 **Installs NVChad** for Neovim only when the `full` profile is active
 9. 🪟 **Installs Tmux Plugin Manager** (TPM) and plugins only for `full` (not the unused tmux-battery clone)
-10. 💻 **Loads platform-specific profiles** based on OS
 
 ## 🛠️ Customization
 
 ### 💻 Platform-Specific Settings
 
-The zshrc automatically loads platform-specific profiles:
-- 🍎 **macOS**: Sources `~/.config/zsh/profile-macos` and initializes Homebrew (`brew shellenv`) for Apple Silicon or Intel
-- 🐧 **Linux**: Sources `~/.config/zsh/profile-linux`. Starship stays on Catppuccin Mocha. Linuxbrew is loaded only after `./setup.sh --brew`
+- 🍎 **macOS**: `zsh/zshenv` initializes Homebrew (`brew shellenv`) for Apple Silicon or Intel
+- 🐧 **Linux**: Linuxbrew is loaded only after `./setup.sh --brew`
 
 Work tools in `zsh/profile-work` (GAM, Tailscale Jamf) are not sourced on every machine. Opt in from the gitignored host file `~/.config/zsh/hosts`:
 

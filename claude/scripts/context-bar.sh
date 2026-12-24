@@ -17,17 +17,6 @@ if ! command -v jq >/dev/null 2>&1; then
     exit 0
 fi
 
-# Color theme: gray, orange, blue, teal, green, lavender, rose, gold, slate, cyan
-# Catppuccin Mocha: rosewater, flamingo, pink, mauve, red, maroon, peach, yellow, sky, sapphire
-# Preview colors with: bash scripts/color-preview.sh
-COLOR="orange"
-
-# Randomizer: set to a group name to override COLOR with a random pick each refresh.
-# Leave empty "" to use the fixed COLOR above.
-# Groups: all, catppuccin, classic, blues, greens, warms, cools, pastel, jewel
-RANDOM_COLOR="catppuccin"
-
-# Read stdin early so transcript_path is available for stable color seeding.
 # One jq pass both validates the JSON and extracts every field used below.
 input=$(cat)
 tp="" model="?" cwd="" max_context=200000 used_tokens=""
@@ -44,27 +33,13 @@ if [[ -z "$fields" ]]; then
 fi
 eval "$fields"
 
-if [[ -n "$RANDOM_COLOR" ]]; then
-    case "$RANDOM_COLOR" in
-        catppuccin) palette="rosewater flamingo pink mauve red maroon peach yellow sky sapphire" ;;
-        classic)    palette="orange blue teal green lavender rose gold slate cyan" ;;
-        blues)      palette="blue teal cyan sky sapphire" ;;
-        greens)     palette="teal green cyan sky" ;;
-        warms)      palette="orange rose gold red maroon peach yellow flamingo rosewater pink" ;;
-        cools)      palette="blue teal cyan lavender slate sky sapphire mauve" ;;
-        pastel)     palette="rosewater flamingo pink lavender sky" ;;
-        jewel)      palette="sapphire mauve maroon teal gold" ;;
-        *)          palette="orange blue teal green lavender rose gold slate cyan rosewater flamingo pink mauve red maroon peach yellow sky sapphire" ;;
-    esac
-    # shellcheck disable=SC2206
-    colors=($palette)
-    # Seed from transcript path for stable per-session color
-    if [[ -n "$tp" ]]; then
-        hash=$(cksum <<< "$tp" | cut -d' ' -f1)
-    else
-        hash=$RANDOM
-    fi
-    COLOR="${colors[hash % ${#colors[@]}]}"
+# Accent color for the model name: one of these per session, seeded from the
+# transcript path so it stays the same between refreshes.
+colors=(rosewater flamingo pink mauve red maroon peach yellow sky sapphire)
+if [[ -n "$tp" ]]; then
+    hash=$(cksum <<< "$tp" | cut -d' ' -f1)
+else
+    hash=$RANDOM
 fi
 
 # Color codes
@@ -72,7 +47,6 @@ C_RESET='\033[0m'
 C_GRAY='\033[38;5;245m'      # explicit gray for default text
 C_BAR_EMPTY='\033[38;5;238m'
 BAR_FULL='▰'
-BAR_HALF='▰'
 BAR_EMPTY='▱'
 
 # Catppuccin Mocha true colors (shared by bar gradient, accent selector, and usage stats)
@@ -95,17 +69,7 @@ C_BAR=(
     '\033[38;2;223;152;207m'  # red-mauve
     "$C_MAUVE"
 )
-case "$COLOR" in
-    orange)    C_ACCENT='\033[38;5;173m' ;;
-    blue)      C_ACCENT='\033[38;5;74m' ;;
-    teal)      C_ACCENT='\033[38;5;66m' ;;
-    green)     C_ACCENT='\033[38;5;71m' ;;
-    lavender)  C_ACCENT='\033[38;5;139m' ;;
-    rose)      C_ACCENT='\033[38;5;132m' ;;
-    gold)      C_ACCENT='\033[38;5;136m' ;;
-    slate)     C_ACCENT='\033[38;5;60m' ;;
-    cyan)      C_ACCENT='\033[38;5;37m' ;;
-    # Catppuccin Mocha palette (true color)
+case "${colors[hash % ${#colors[@]}]}" in
     rosewater) C_ACCENT='\033[38;2;245;224;220m' ;;
     flamingo)  C_ACCENT='\033[38;2;242;205;205m' ;;
     pink)      C_ACCENT='\033[38;2;245;194;231m' ;;
@@ -116,18 +80,7 @@ case "$COLOR" in
     yellow)    C_ACCENT="$C_YELLOW" ;;
     sky)       C_ACCENT='\033[38;2;137;220;235m' ;;
     sapphire)  C_ACCENT='\033[38;2;116;199;236m' ;;
-    *)         C_ACCENT="$C_GRAY" ;;  # gray: all same color
 esac
-
-# Returns a Catppuccin color based on usage percentage threshold
-usage_color_for_pct() {
-    local pct=$1
-    if [[ "$pct" -ge 90 ]]; then echo "$C_RED"
-    elif [[ "$pct" -ge 70 ]]; then echo "$C_PEACH"
-    elif [[ "$pct" -ge 50 ]]; then echo "$C_YELLOW"
-    else echo "$C_GREEN"
-    fi
-}
 
 dir=$(basename "${cwd:-/}" 2>/dev/null || echo "?")
 
@@ -273,10 +226,8 @@ bar=""
 for ((i=0; i<bar_width; i++)); do
     bar_start=$((i * 10))
     progress=$((pct - bar_start))
-    if [[ $progress -ge 8 ]]; then
+    if [[ $progress -ge 3 ]]; then
         bar+="${C_BAR[$i]}${BAR_FULL}${C_RESET}"
-    elif [[ $progress -ge 3 ]]; then
-        bar+="${C_BAR[$i]}${BAR_HALF}${C_RESET}"
     else
         bar+="${C_BAR_EMPTY}${BAR_EMPTY}${C_RESET}"
     fi
@@ -334,10 +285,8 @@ build_usage_bar() {
     for ((i=0; i<width; i++)); do
         bar_start=$(( i * 10 ))
         progress=$(( pct - bar_start ))
-        if [[ $progress -ge 8 ]]; then
+        if [[ $progress -ge 3 ]]; then
             bar+="${C_BAR[$i]}${BAR_FULL}${C_RESET}"
-        elif [[ $progress -ge 3 ]]; then
-            bar+="${C_BAR[$i]}${BAR_HALF}${C_RESET}"
         else
             bar+="${C_BAR_EMPTY}${BAR_EMPTY}${C_RESET}"
         fi

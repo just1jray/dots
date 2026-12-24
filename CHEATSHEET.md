@@ -1,6 +1,6 @@
 # Cheatsheet
 
-Quick reference for this dotfiles setup. Emphasis on Vim/Neovim, tmux, git, and shell workflows.
+Quick reference for what this setup adds or changes. For the tools themselves, see `git help`, `:Tutor` in Neovim, and `man tmux`.
 
 ---
 
@@ -25,8 +25,8 @@ Quick reference for this dotfiles setup. Emphasis on Vim/Neovim, tmux, git, and 
 | Alias | Expands to | Purpose |
 | --- | --- | --- |
 | `zfig` | `$EDITOR ~/.zshrc` | Edit zshrc. |
-| `zfresh` | `source ~/.zshenv && source ~/.zshrc` | Reload zsh config. |
-| `efresh` | function | Reload zsh + tmux config. |
+| `zfresh` | `exec zsh` | Restart zsh with the current config. |
+| `efresh` | function | Reload tmux config, then restart zsh. |
 | `dev` | `cd ~/Developer && ll` | Jump + list (eza via `ll` when installed). |
 | `src` | `cd ~/Developer/src && ll` | Jump + list (eza via `ll` when installed). |
 | `dots` | `cd "$(dots_root)" && ll` | Jump to this clone. Defaults to `~/Developer/src/dots`. |
@@ -57,15 +57,6 @@ Quick reference for this dotfiles setup. Emphasis on Vim/Neovim, tmux, git, and 
 
 ## Git
 
-### Mental model (quick)
-
-| Term | Meaning |
-| --- | --- |
-| Working tree | Files on disk (what you’re editing). |
-| Staging area | What’s queued for the next commit. |
-| Commit | A snapshot of staged changes. |
-| Remote | Another copy of the repo (e.g., GitHub). |
-
 ### Core aliases (from `git/gitconfig`)
 Use as `git <alias>`.
 
@@ -81,42 +72,6 @@ Use as `git <alias>`.
 | `dfc` | `diff --cached` | Staged diff. |
 | `lg` | `log --oneline --graph --decorate` | Compact history graph. |
 | `last` | `log -1 HEAD --stat` | Last commit details. |
-
-### Daily commands
-
-| Task | Command |
-| --- | --- |
-| Check status | `git st` |
-| Stage all | `git add -A` |
-| Stage interactively | `git add -p` |
-| Commit | `git ci` or `git cm "message"` |
-| Push | `git push` |
-| Pull | `git pull` |
-| View changes | `git df` / `git dfc` |
-| View history | `git lg` / `git last` |
-
-### Branching & sync
-
-| Task | Command |
-| --- | --- |
-| New branch | `git cob feature/name` |
-| Switch branch | `git co branch-name` |
-| List branches | `git br` |
-| Delete branch | `git branch -d name` (safe) / `-D` (force) |
-| Fetch + prune | `git fetch` (your config prunes branches/tags) |
-| Compare to upstream | `git log --oneline --decorate --graph --left-right --count HEAD...@{upstream}` |
-
-### Undo & fix mistakes
-
-| Situation | Command |
-| --- | --- |
-| Unstage a file | `git restore --staged <file>` |
-| Discard local changes | `git restore <file>` |
-| Amend last commit | `git commit --amend` |
-| Undo last commit, keep changes | `git reset --mixed HEAD~1` |
-| Revert a pushed commit | `git revert <sha>` |
-
-**Tip**: Use `git st` and `git df` often to stay oriented.
 
 ---
 
@@ -136,115 +91,20 @@ Use as `git <alias>`.
 
 | Feature | Enabled | Where |
 | --- | --- | --- |
-| LSP servers | `html`, `cssls` | `nvim/lua/configs/lspconfig.lua` |
-| Formatter | `stylua` for Lua | `nvim/lua/configs/conform.lua` |
+| LSP servers | `lua_ls`, `bashls`, `jsonls`, `html`, `cssls` | `nvim/lua/configs/lspconfig.lua` |
+| Formatters (on save) | `stylua` for Lua, `shfmt` for sh and bash | `nvim/lua/configs/conform.lua` |
 | Plugins | minimal custom set | `nvim/lua/plugins/init.lua` |
 
-### NVChad discovery (what’s actually installed)
-
-| Item | What it is | How to check |
-| --- | --- | --- |
-| LSP | Language server support (completion, go-to, diagnostics) | `:LspInfo` |
-| Treesitter | Better parsing + syntax highlighting | `:Lazy` → search `treesitter` |
-| Telescope | Fuzzy finder UI | `:Lazy` → search `telescope` or try `:Telescope` |
-| Mason | LSP/DAP/formatter manager | `:Lazy` → search `mason` |
-
-### Helpful Neovim commands
-
-| Command | Purpose |
-| --- | --- |
-| `:Lazy` | Plugin manager UI. |
-| `:LspInfo` | See active LSP servers for the buffer. |
-| `:checkhealth` | Diagnose common issues. |
-| `:messages` | View recent errors/messages. |
-
-### NVChad plugins (install & list)
-
-| Task | How |
-| --- | --- |
-| List plugins | Run `:Lazy` and browse the list. |
-| Install a plugin | Add it to your plugin spec file, then run `:Lazy sync`. |
-| Update plugins | `:Lazy update` |
-| Remove plugins | Delete from spec, then `:Lazy clean` |
-
-**Where to add plugins**\n\nIn this repo, plugin specs live in `nvim/lua/plugins/init.lua`. On other NVChad setups, the file may be different, but the flow is the same: edit the plugin spec, then run `:Lazy sync`.\n
-### Telescope (if installed)
-
-| Command | Purpose |
-| --- | --- |
-| `:Telescope find_files` | Fuzzy find files. |
-| `:Telescope live_grep` | Search text in project. |
-| `:Telescope buffers` | Switch buffers. |
-| `:Telescope help_tags` | Search help docs. |
-
-### Treesitter (if installed)
-
-| Command | Purpose |
-| --- | --- |
-| `:TSInstall <lang>` | Install parser for a language. |
-| `:TSUpdate` | Update all parsers. |
-| `:TSModuleInfo` | Inspect Treesitter modules. |
-
-### Core movement (Normal mode)
-
-| Keys | Moves |
-| --- | --- |
-| `h j k l` | left / down / up / right |
-| `w` / `b` | next / previous word |
-| `e` | end of word |
-| `0` / `^` / `$` | start / first non-blank / end of line |
-| `gg` / `G` | top / bottom of file |
-| `{` / `}` | previous / next paragraph |
-| `f<char>` / `F<char>` | find next/prev char on line |
-| `t<char>` / `T<char>` | to before next/prev char |
-| `;` / `,` | repeat / reverse last `f/t` search |
-
-### Editing basics
+### Moving between splits and tmux panes
 
 | Keys | Action |
 | --- | --- |
-| `i` / `a` | insert / append |
-| `o` / `O` | new line below / above |
-| `x` | delete character |
-| `dd` | delete line |
-| `yy` | yank line |
-| `p` / `P` | paste after / before |
-| `u` / `Ctrl-r` | undo / redo |
-| `.` | repeat last change |
+| `Ctrl-h/j/k/l` | left / down / up / right, across Neovim splits and tmux panes |
+| `Ctrl-\` | previous split or pane |
 
-### Text objects (powerful)
+### Plugins
 
-| Keys | Action |
-| --- | --- |
-| `diw` | delete inner word |
-| `ciw` | change inner word |
-| `di"` | delete inside quotes |
-| `ci(` | change inside parentheses |
-
-### Search / replace
-
-| Keys | Action |
-| --- | --- |
-| `/` / `?` | search forward / backward |
-| `n` / `N` | next / previous match |
-| `:%s/old/new/g` | replace in file |
-| `:nohl` | clear search highlight |
-
-### Windows & splits
-
-| Command | Action |
-| --- | --- |
-| `:sp` / `:vsp` | horizontal / vertical split |
-| `Ctrl-w h/j/k/l` | move between splits |
-| `:q` / `:wq` | quit / save + quit |
-
-### Neovim glossary (common terms)
-
-| Term | What it is | Why it matters |
-| --- | --- | --- |
-| LSP | Language Server Protocol | Code intelligence: completion, go-to, diagnostics. |
-| Treesitter | Parser-based syntax engine | Better highlighting and text objects. |
-| Telescope | Fuzzy finder UI | Fast file/buffer/grep navigation. |
+Add a plugin to `nvim/lua/plugins/init.lua`, then run `:Lazy sync`. `:Lazy` lists what is installed.
 
 ---
 
@@ -258,16 +118,17 @@ Use as `git <alias>`.
 | Keys | Action |
 | --- | --- |
 | `Prefix + h/j/k/l` | move between panes |
-| `Alt + arrows` | move panes (no prefix) |
-| `Shift + arrows` | move windows (no prefix) |
-| `Alt + h/l` | move windows |
+| `Alt + arrows` | move between panes (no prefix) |
+| `Shift + Left/Right` | previous / next window (no prefix) |
+| `Alt + Shift + h/l` | previous / next window (no prefix) |
+| `Ctrl-h/j/k/l` | move between panes and Neovim splits (no prefix) |
 
 ### Splits
 
 | Keys | Action |
 | --- | --- |
-| `Prefix + "` | horizontal split |
-| `Prefix + %` | vertical split |
+| `Prefix + "` | new pane below |
+| `Prefix + %` | new pane to the right |
 
 ### Copy mode (vi)
 
@@ -286,7 +147,7 @@ Use as `git <alias>`.
 | `Prefix + R` | restore session |
 
 ### Plugins in use
-- `tmux-resurrect`, `tmux-continuum`, `tmux-yank`, `vim-tmux-navigator`, `catppuccin/tmux`.
+- `tpm`, `tmux-sensible`, `tmux-resurrect`, `tmux-continuum`, `tmux-yank`, `vim-tmux-navigator`, `catppuccin/tmux`.
 
 ---
 
@@ -306,8 +167,8 @@ Use as `git <alias>`.
 
 | Item | Behavior |
 | --- | --- |
-| nvm | Lazy-loaded on first use of `node`/`npm`/`npx`/`nvm` |
-| Node | Available after nvm load |
+| Node | The nvm default version is on `PATH` from the start |
+| nvm | Lazy-loaded on first use of `nvm` (or of `node`/`npm`/`npx` when no default is installed) |
 
 ### Bun
 
@@ -341,8 +202,8 @@ Use as `git <alias>`.
 | Item | Notes |
 | --- | --- |
 | Config | `ghostty/config` (theme). macOS keys: `ghostty/macos`. |
-| Quick terminal | Toggle with `ctrl+\`` (requires Ghostty 1.1+). Global bind is macOS-only. |
-| Splits (macOS) | `cmd+shift+enter` (horizontal), `cmd+opt+enter` (vertical) |
+| Quick terminal (macOS) | Toggle with ``ctrl+` `` from any app |
+| Splits (macOS) | `cmd+shift+enter` (right), `cmd+opt+enter` (down) |
 | Close split (macOS) | `cmd+d` |
 
 ---

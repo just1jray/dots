@@ -276,6 +276,21 @@ test_stale_managed_child_is_pruned() {
         "managed stale-link pruning should be reported"
 }
 
+test_links_to_removed_zsh_profiles_are_pruned() {
+    new_case removed-profiles
+    local zsh_dir="$HOME/.config/zsh"
+    mkdir -p "$zsh_dir"
+    ln -s "$REPO_ROOT/zsh/profile-macos" "$zsh_dir/profile-macos"
+    ln -s "$CASE_ROOT/mine" "$zsh_dir/profile-linux"
+
+    run_update --profile minimal
+
+    assert_eq "0" "$UPDATE_STATUS" "pruning the old profile link should succeed"
+    [ ! -L "$zsh_dir/profile-macos" ] || fail "the dangling link into this clone should be removed"
+    assert_eq "$CASE_ROOT/mine" "$(readlink "$zsh_dir/profile-linux")" \
+        "a link that does not point into a dots checkout must stay"
+}
+
 test_neovim_refresh_failure_is_aggregated() {
     new_case nvim-failure
     printf '#!/bin/bash\nexit 1\n' >"$FAKE_BIN/nvim"
@@ -916,6 +931,7 @@ tests=(
     test_dots_root_follows_links_to_the_clone
     test_only_dangling_completions_are_removed
     test_stale_managed_child_is_pruned
+    test_links_to_removed_zsh_profiles_are_pruned
     test_neovim_refresh_failure_is_aggregated
     test_legacy_checkout_without_lib_is_relinked
     test_resolving_managed_link_is_not_pruned

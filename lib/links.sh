@@ -58,8 +58,6 @@ dots_link_table() {
         "minimal|required|lib/dots-root.sh|$HOME/.config/zsh/dots-root.sh" \
         "minimal|optional|zsh/aliases|$HOME/.config/zsh/aliases" \
         "minimal|optional|zsh/hosts|$HOME/.config/zsh/hosts" \
-        "minimal|optional|zsh/profile-macos|$HOME/.config/zsh/profile-macos" \
-        "minimal|optional|zsh/profile-linux|$HOME/.config/zsh/profile-linux" \
         "minimal|optional|zsh/profile-work|$HOME/.config/zsh/profile-work" \
         "minimal|required|ghostty|$HOME/.config/ghostty" \
         "full|required|vim/vimrc|$HOME/.vimrc" \
