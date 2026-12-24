@@ -19,6 +19,10 @@ on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   secret:
     name: ANTHROPIC_API_KEY
@@ -54,10 +58,10 @@ jobs:
       issues: write
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 1
-      - uses: anthropics/claude-code-action@v1
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         id: claude
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -92,3 +96,10 @@ jobs:
             | {type, subtype, is_error, error, error_status, api_error_status, api_error_type,
                result: (if (.result | type) == "string" then .result[0:300] else null end)}
             | with_entries(select(.value != null))' "${EXECUTION_FILE}"
+      # The action exits 0 without starting Claude in some cases, for example
+      # when a pull request changes this workflow file. Without this note the
+      # green check looks like a clean review.
+      - name: Say when no review ran
+        if: success() && steps.claude.outputs.execution_file == ''
+        run: |
+          echo "No review ran: the action skipped itself. See the log of the claude-code-action step for the reason." >> "${GITHUB_STEP_SUMMARY}"
