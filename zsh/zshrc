@@ -1,17 +1,37 @@
 ### Added by Zinit's installer
-if [[ ! -f $HOME/.local/share/zinit/zinit.git/zinit.zsh ]]; then
-    print -P "%F{33} %F{220}Installing %F{33}ZDHARMA-CONTINUUM%F{220} Initiative Plugin Manager (%F{33}zdharma-continuum/zinit%F{220})…%f"
-    command mkdir -p "$HOME/.local/share/zinit" && command chmod g-rwX "$HOME/.local/share/zinit"
-    # Shallow clone: first launch does not need full history.
-    command git clone --depth=1 https://github.com/zdharma-continuum/zinit "$HOME/.local/share/zinit/zinit.git" && \
-        print -P "%F{33} %F{34}Installation successful.%f%b" || \
-        print -P "%F{160} The clone has failed.%f%b"
+_zinit_home="${ZINIT_HOME:-$HOME/.local/share/zinit/zinit.git}"
+_dots_zinit_loaded=0
+
+if [[ ! -f "$_zinit_home/zinit.zsh" ]]; then
+    if command -v git &> /dev/null; then
+        print -P "%F{33} %F{220}Installing %F{33}ZDHARMA-CONTINUUM%F{220} Initiative Plugin Manager (%F{33}zdharma-continuum/zinit%F{220})…%f"
+        _zinit_parent="$(dirname "$_zinit_home")"
+        if command mkdir -p "$_zinit_parent" && command chmod g-rwX "$_zinit_parent"; then
+            # Shallow clone: first launch does not need full history.
+            if GIT_TERMINAL_PROMPT=0 command git clone --depth=1 https://github.com/zdharma-continuum/zinit "$_zinit_home"; then
+                print -P "%F{33} %F{34}Installation successful.%f%b"
+            else
+                print -P "%F{160} The clone has failed.%f%b" >&2
+            fi
+        fi
+        unset _zinit_parent
+    else
+        echo "Warning: git not found; skipping Zinit installation." >&2
+    fi
 fi
 
-source "$HOME/.local/share/zinit/zinit.git/zinit.zsh"
-autoload -Uz _zinit
-# shellcheck disable=SC2154  # _comps is a zsh completion array
-(( ${+_comps} )) && _comps[zinit]=_zinit
+if [[ -f "$_zinit_home/zinit.zsh" ]]; then
+    if source "$_zinit_home/zinit.zsh" && typeset -f zinit &> /dev/null; then
+        _dots_zinit_loaded=1
+        autoload -Uz _zinit
+        # shellcheck disable=SC2154  # _comps is a zsh completion array
+        (( ${+_comps} )) && _comps[zinit]=_zinit
+    else
+        echo "Warning: Failed to load Zinit from $_zinit_home/zinit.zsh; continuing without zsh plugins." >&2
+    fi
+else
+    echo "Warning: Zinit unavailable; continuing without zsh plugins." >&2
+fi
 ### End of Zinit's installer chunk
 
 # Environment Setup
@@ -91,8 +111,13 @@ zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
 
 # Completion system. fzf-tab needs compinit first and must load before
 # widget-wrapping plugins (fast-syntax-highlighting, autosuggestions).
-zicompinit
-zicdreplay
+if (( _dots_zinit_loaded )); then
+    zicompinit
+    zicdreplay
+else
+    autoload -Uz compinit
+    compinit
+fi
 
 # fzf
 # LS_PREVIEW comes from aliases. Fallback must not pass GNU-only flags on Darwin.
@@ -121,9 +146,10 @@ if command -v fzf &> /dev/null; then
     export FZF_DEFAULT_OPTS="--height=80% ${FZF_MOCHA_COLORS[*]}"
 
     # fzf < 0.48 (e.g. Ubuntu 24.04 apt) has no --zsh and prints nothing
-    _fzf_init="$(fzf --zsh 2>/dev/null)"
-    if [[ -n "$_fzf_init" ]]; then
-        eval "$_fzf_init"
+    if _fzf_init="$(fzf --zsh 2>/dev/null)" && [[ -n "$_fzf_init" ]]; then
+        if ! eval "$_fzf_init"; then
+            echo "Warning: Failed to initialize fzf" >&2
+        fi
     elif [[ -f /usr/share/doc/fzf/examples/key-bindings.zsh ]]; then
         source /usr/share/doc/fzf/examples/key-bindings.zsh
         [[ -f /usr/share/doc/fzf/examples/completion.zsh ]] && source /usr/share/doc/fzf/examples/completion.zsh
@@ -132,40 +158,52 @@ if command -v fzf &> /dev/null; then
     fi
     unset _fzf_init
 
-    zinit light Aloxaf/fzf-tab
+    if (( _dots_zinit_loaded )); then
+        zinit light Aloxaf/fzf-tab
 
-    zstyle ':completion:*' menu no
-    zstyle ':fzf-tab:*' fzf-flags --height=80% "${FZF_MOCHA_COLORS[@]}"
-    # shellcheck disable=SC2016  # $realpath is expanded later by fzf-tab
-    zstyle ':fzf-tab:complete:cd:*' fzf-preview "${FZF_DIR_PREVIEW} \$realpath"
+        zstyle ':completion:*' menu no
+        zstyle ':fzf-tab:*' fzf-flags --height=80% "${FZF_MOCHA_COLORS[@]}"
+        # shellcheck disable=SC2016  # $realpath is expanded later by fzf-tab
+        zstyle ':fzf-tab:complete:cd:*' fzf-preview "${FZF_DIR_PREVIEW} \$realpath"
+    else
+        zstyle ':completion:*' menu select
+    fi
 else
     zstyle ':completion:*' menu select
 fi
 
 # ZSH Plugins
-# Load fast-syntax-highlighting synchronously to avoid prompt issues
-zinit light zdharma-continuum/fast-syntax-highlighting
+if (( _dots_zinit_loaded )); then
+    # Load fast-syntax-highlighting synchronously to avoid prompt issues
+    zinit light zdharma-continuum/fast-syntax-highlighting
 
-# Load other plugins with turbo mode for faster startup
-zinit wait lucid light-mode for \
-    atload"_zsh_autosuggest_start" \
-        zsh-users/zsh-autosuggestions \
-    blockf atpull'zinit creinstall -q .' \
-        zsh-users/zsh-completions
+    # Load other plugins with turbo mode for faster startup
+    zinit wait lucid light-mode for \
+        atload"_zsh_autosuggest_start" \
+            zsh-users/zsh-autosuggestions \
+        blockf atpull'zinit creinstall -q .' \
+            zsh-users/zsh-completions
+fi
 
 # zoxide (interactive only; guard against re-sourcing .zshrc)
 if command -v zoxide &> /dev/null && ! typeset -f __zoxide_z &> /dev/null; then
-    if ! eval "$(zoxide init --cmd cd zsh 2>/dev/null)"; then
-        echo "Warning: Failed to initialize zoxide" >&2
+    if _zoxide_init="$(zoxide init --cmd cd zsh 2>/dev/null)" && [[ -n "$_zoxide_init" ]] && eval "$_zoxide_init"; then
+        if (( _dots_zinit_loaded )); then
+            # shellcheck disable=SC2016  # $realpath is expanded later by fzf-tab
+            zstyle ':fzf-tab:complete:__zoxide_z:*' fzf-preview "${FZF_DIR_PREVIEW} \$realpath"
+        fi
     else
-        # shellcheck disable=SC2016  # $realpath is expanded later by fzf-tab
-        zstyle ':fzf-tab:complete:__zoxide_z:*' fzf-preview "${FZF_DIR_PREVIEW} \$realpath"
+        echo "Warning: Failed to initialize zoxide" >&2
     fi
+    unset _zoxide_init
 fi
 
 # Add in snippets
-zinit snippet OMZP::sudo
-zinit snippet OMZP::command-not-found
+if (( _dots_zinit_loaded )); then
+    zinit snippet OMZP::sudo
+    zinit snippet OMZP::command-not-found
+fi
+unset _zinit_home _dots_zinit_loaded
 
 # Work tools are not on every machine. Opt in from the gitignored host file
 # (~/.config/zsh/hosts) or the environment: export DOTS_LOAD_WORK=1
@@ -179,9 +217,10 @@ fi
 if command -v pyenv &> /dev/null; then
     # Initialize pyenv with error handling
     # --no-rehash: rehashing every shell costs ~80ms; pyenv rehashes on install
-    if ! eval "$(pyenv init - --no-rehash zsh 2>/dev/null)"; then
+    if ! _pyenv_init="$(pyenv init - --no-rehash zsh 2>/dev/null)" || [[ -z "$_pyenv_init" ]] || ! eval "$_pyenv_init"; then
         echo "Warning: Failed to initialize pyenv" >&2
     fi
+    unset _pyenv_init
 fi
 
 # NVM lazy-loading: Unlike fzf/zoxide/pyenv which use eval-on-check,
@@ -228,9 +267,10 @@ export STARSHIP_CONFIG="${STARSHIP_CONFIG:-$HOME/.config/starship.toml}"
 # Initialize Starship prompt (guard against re-initialization to prevent
 # zle-keymap-select wrapper recursion when sourcing .zshrc multiple times)
 if command -v starship &> /dev/null && ! typeset -f starship_zle-keymap-select > /dev/null; then
-    if ! eval "$(starship init zsh 2>/dev/null)"; then
+    if ! _starship_init="$(starship init zsh 2>/dev/null)" || [[ -z "$_starship_init" ]] || ! eval "$_starship_init"; then
         echo "Warning: Failed to initialize Starship prompt" >&2
     fi
+    unset _starship_init
 fi
 
 # 1Password CLI shell plugins
