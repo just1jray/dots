@@ -53,7 +53,7 @@ esac
 # exit 2 + stderr so the findings are fed back to Claude for fixing;
 # exit 1 would only surface to the user and get skipped over
 # ${arr[@]+"${arr[@]}"} so an empty array is safe under `set -u` on bash 3.2
-output=$("$shellcheck_bin" ${shell_opt[@]+"${shell_opt[@]}"} "$file_path" 2>&1) || {
+output=$("$shellcheck_bin" ${shell_opt[@]+"${shell_opt[@]}"} -- "$file_path" 2>&1) || {
     printf '%s\n' "shellcheck found issues in $file_path:" >&2
     printf '%s\n' "$output" >&2
     exit 2
