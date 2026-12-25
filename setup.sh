@@ -513,6 +513,7 @@ link_item() {
     local rel="$3"
     local kind="${4:-required}"
     local backup_dir="${5:-}"
+    local stray_link
 
     if [ ! -e "$source_path" ]; then
         [ "$kind" = optional ] && return 0
@@ -539,16 +540,35 @@ link_item() {
         log_error "Failed to create parent directory for $target_path"
         return 1
     fi
-    if ! ln -sfn "$source_path" "$target_path"; then
-        log_error "Failed to create symlink: $source_path → $target_path"
+    # No -f: something saved here since the backup must not be replaced.
+    if [ -d "$target_path" ] || ! ln -sn "$source_path" "$target_path"; then
+        if [ -L "$target_path" ] && [ "$(readlink "$target_path")" = "$source_path" ]; then
+            return 0
+        fi
+        if [ -e "$target_path" ] || [ -L "$target_path" ]; then
+            log_error "Not linked, $target_path appeared after the backup. Re-run setup to back it up and link."
+        else
+            log_error "Failed to create symlink: $source_path → $target_path"
+        fi
         return 1
     fi
     if [ -L "$target_path" ] && [ -e "$target_path" ]; then
         log_success "Linked: $source_path → $target_path"
         return 0
     fi
+    if [ -d "$target_path" ]; then
+        # The directory appeared after the check above, so ln linked inside it.
+        stray_link="$target_path/$(basename "$source_path")"
+        if [ -L "$stray_link" ] && [ "$(readlink "$stray_link")" = "$source_path" ]; then
+            rm -f "$stray_link"
+        fi
+        log_error "Not linked, $target_path appeared after the backup. Re-run setup to back it up and link."
+        return 1
+    fi
     log_error "Symlink created but target is broken: $target_path"
-    rm -f "$target_path"
+    if [ -L "$target_path" ]; then
+        rm -f "$target_path"
+    fi
     return 1
 }
 
