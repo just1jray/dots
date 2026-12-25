@@ -1378,6 +1378,20 @@ test_gitconfig_local_survives_a_rerun() {
     cmp -s "$CASE_ROOT/mine" "$HOME/.gitconfig.local" || fail "a rerun must not change ~/.gitconfig.local"
 }
 
+test_gitconfig_local_copy_failure_is_reported() {
+    new_case gitconfig-local-copy-failure
+    fake_minimal_commands
+    # The link's parent directory is missing, so cp fails on macOS and Linux.
+    ln -s "$CASE_ROOT/absent/gitconfig.local" "$HOME/.gitconfig.local"
+
+    run_setup --profile minimal --skip-plugins
+
+    assert_eq "1" "$SETUP_STATUS" "a failed gitconfig.local copy must fail setup"
+    assert_contains "Setup finished with failures: gitconfig.local template copy" "$OUTPUT" \
+        "the final summary should name the failed copy"
+    assert_not_contains "Setup completed successfully!" "$OUTPUT" "setup must not print success"
+}
+
 # Runs the status line on a cached usage response, so it needs no network or
 # credentials. The five-hour limit resets at 3:00pm UTC, the weekly one on 1-5.
 run_status_line() {
@@ -1462,6 +1476,7 @@ tests=(
     test_real_files_and_directories_are_backed_up_intact
     test_setup_dry_run_leaves_home_identical
     test_gitconfig_local_survives_a_rerun
+    test_gitconfig_local_copy_failure_is_reported
     test_user_hooks_moved_aside_are_named
     test_brew_outside_path_is_used_for_the_whole_run
     test_missing_jq_is_a_failure_for_ai
