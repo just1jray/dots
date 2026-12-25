@@ -64,10 +64,11 @@ jobs:
 
       # The script skips itself when zsh is missing, and the Ubuntu runner has none.
       # After zsh is installed, GitHub's ubuntu-latest image can leave fpath
-      # entries that compaudit rejects (group-writable dirs, or completion
-      # files owned by another user). A clean ubuntu:24.04 container does not.
-      # Without a TTY, compinit then aborts and unfunctions compdef, so the
-      # offline-Zinit cases fail with COMPDEF=0. Fix whatever compaudit reports.
+      # entries that compaudit rejects (world- or group-writable dirs). A clean
+      # ubuntu:24.04 container does not. Without a TTY, compinit then aborts and
+      # unfunctions compdef, so the offline-Zinit cases fail with COMPDEF=0.
+      # Drop group/other write bits on whatever compaudit reports; those paths
+      # are already owned by root, so chown is unnecessary.
       - name: Install zsh
         if: runner.os == 'Linux'
         run: |
@@ -82,7 +83,6 @@ jobs:
           ls -la /usr/local/share/zsh/site-functions || true
           mapfile -t insecure < <(zsh -f -c 'autoload -Uz compaudit; compaudit' 2>/dev/null | grep -E '^/' || true)
           for path in "${insecure[@]}"; do
-            sudo chown root:root -- "$path"
             sudo chmod go-w -- "$path"
           done
           echo "compaudit after fix:"
