@@ -61,7 +61,7 @@ new_case() {
     mkdir -p "$CASE_HOME/.config/zsh" "$CASE_BIN"
     : >"$CASE_HOME/.config/zsh/aliases"
 
-    for util in dirname mkdir chmod cat ls rm mv touch; do
+    for util in dirname mkdir chmod cat ls rm mv touch grep; do
         target=$(command -v "$util" 2>/dev/null || true)
         if [ -n "$target" ]; then
             ln -sf "$target" "$CASE_BIN/$util"
