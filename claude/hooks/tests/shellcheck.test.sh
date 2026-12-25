@@ -12,11 +12,77 @@ trap 'rm -rf "$tmp"' EXIT
 # Put a minimal .shellcheckrc in the temp root so host defaults don't leak in.
 : >"$tmp/.shellcheckrc"
 
+# Use real shellcheck when installed; fall back to a minimal stub on hosts
+# without it (for example GitHub's macos-latest runner) so bash 3.2 routing,
+# dialect selection, option separation (--), and exit handling are still tested.
+test_path=$PATH
+if ! command -v shellcheck >/dev/null 2>&1; then
+    stub_bin="$tmp/stub-bin"
+    mkdir -p "$stub_bin"
+    cat >"$stub_bin/shellcheck" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+dialect=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -s)
+            [ $# -ge 2 ] || { printf 'shellcheck: missing argument for -s\n' >&2; exit 1; }
+            dialect=$2
+            shift 2
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            printf 'shellcheck: invalid option: %s\n' "$1" >&2
+            exit 1
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+case "$dialect" in
+    "" | sh | bash | dash | ksh) ;;
+    *)
+        printf 'shellcheck: unknown shell: %s\n' "$dialect" >&2
+        exit 1
+        ;;
+esac
+
+[ $# -eq 1 ] || { printf 'shellcheck: expected one file argument\n' >&2; exit 1; }
+target=$1
+[ -f "$target" ] || { printf 'shellcheck: %s: file not found\n' "$target" >&2; exit 1; }
+
+first_line=""
+IFS= read -r first_line < "$target" || true
+case "$first_line" in
+    '#!'*) ;;
+    *)
+        if [ -z "$dialect" ]; then
+            printf '%s:1:1: error: Tips depend on target shell and yours is unknown. [SC2148]\n' "$target"
+            exit 1
+        fi
+        ;;
+esac
+
+if grep -q -- 'unused=1' "$target"; then
+    printf '%s:2:1: warning: unused appears unused. [SC2034]\n' "$target"
+    exit 1
+fi
+EOF
+    chmod +x "$stub_bin/shellcheck"
+    test_path="$stub_bin:$PATH"
+fi
+
 pass=0
 fail=0
 
 run_hook() {
-    local payload=$1 path=${2:-$PATH}
+    local payload=$1 path=${2:-$test_path}
     HOOK_RC=0
     HOOK_OUT=$(printf '%s' "$payload" | PATH="$path" "$bash_bin" "$hook" 2>&1) || HOOK_RC=$?
 }
