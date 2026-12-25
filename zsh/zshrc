@@ -34,20 +34,17 @@ else
 fi
 ### End of Zinit's installer chunk
 
-# Environment Setup
 # LANG and PATH are managed in .zshenv
 EDITOR=$(command -v nvim >/dev/null && echo "nvim" || echo "vim")
 export EDITOR
 [[ $EDITOR == "nvim" ]] && alias vim="nvim"
 command -v codium &> /dev/null && alias code="codium"
 
-# Set LS_COLORS for file type coloring
 if command -v vivid &> /dev/null; then
     LS_COLORS="$(vivid generate catppuccin-mocha)"
     export LS_COLORS
 fi
 
-# Load Custom Aliases
 if [[ -f "$HOME/.config/zsh/aliases" ]]; then
     source "$HOME/.config/zsh/aliases"
 else
@@ -72,7 +69,6 @@ autoload -Uz edit-command-line
 zle -N edit-command-line
 bindkey -M vicmd 'vv' edit-command-line
 
-# History Configuration
 HISTSIZE=50000                      # Increased from 5000 for better history retention
 HISTFILE=~/.zsh_history
 # shellcheck disable=SC2034  # SAVEHIST is used by zsh
@@ -88,12 +84,10 @@ setopt hist_reduce_blanks           # Remove superfluous blanks before recording
 setopt hist_verify                  # Don't execute immediately upon history expansion
 setopt auto_cd                      # Auto cd to a directory without typing cd
 
-# Completion styling
 zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
 # shellcheck disable=SC2296  # zsh parameter expansion syntax
 zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
 
-# Load Custom Host Configurations
 # shellcheck disable=SC2139  # intentional expansion at definition time
 [[ -f "$HOME/.config/zsh/hosts" ]] && source "$HOME/.config/zsh/hosts" && alias hosts="cat $HOME/.config/zsh/hosts"
 
@@ -119,7 +113,6 @@ else
     compinit
 fi
 
-# fzf
 # LS_PREVIEW comes from aliases. Fallback must not pass GNU-only flags on Darwin.
 if [[ -z "${LS_PREVIEW-}" ]]; then
     if [[ "$OSTYPE" == darwin* ]]; then
@@ -212,10 +205,8 @@ if [[ "${DOTS_LOAD_WORK:-0}" == "1" && -f "$HOME/.config/zsh/profile-work" ]]; t
     source "$HOME/.config/zsh/profile-work"
 fi
 
-# Development Environment Managers
 # Note: PYENV_ROOT and PATH are set in .zshenv
 if command -v pyenv &> /dev/null; then
-    # Initialize pyenv with error handling
     # --no-rehash: rehashing every shell costs ~80ms; pyenv rehashes on install
     if ! _pyenv_init="$(pyenv init - --no-rehash zsh 2>/dev/null)" || [[ -z "$_pyenv_init" ]] || ! eval "$_pyenv_init"; then
         echo "Warning: Failed to initialize pyenv" >&2

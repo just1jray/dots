@@ -1,4 +1,3 @@
-# ZSH Configuration Aliases
 # shellcheck disable=SC2139,SC2154  # intentional expansion at definition time
 alias zfig="$EDITOR ~/.zshrc"
 alias zfresh="exec zsh"
@@ -52,7 +51,6 @@ else
     }
 fi
 
-# Common Command Aliases
 # Color flag is applied once. ll/la fall back through this alias.
 if [[ -n "$LS_COLOR_FLAG" ]]; then
     alias ls="ls ${LS_COLOR_FLAG}"
@@ -69,7 +67,6 @@ else
     alias la="ls -la"
 fi
 
-# Navigation Aliases
 # Jump+list aliases use `ll` (defined above) so they pick up eza when present.
 # Single quotes so `dots_root` and `ll` expand when the alias runs, not now.
 alias dev='cd ~/Developer && ll'
@@ -97,7 +94,6 @@ alias cp="cp -v"
 alias mv="mv -v"
 alias mkdir="mkdir -pv"
 
-# System Information
 # GNU du accepts --max-depth. Stock macOS du does not; it accepts -d, or neither.
 # Probe /dev/null so startup does not walk the current directory.
 # No -s in the probes: BSD du treats -s and a depth flag as mutually exclusive
@@ -114,26 +110,20 @@ alias path='echo -e ${PATH//:/\\n}'
 psg() { ps aux | grep -v grep | grep -i -e VSZ -e "$*"; }
 alias myip="curl -s ifconfig.me"
 
-# Python Virtual Environment
 alias activate="source ./venv/bin/activate"
 mkvenv() { [[ -d "./venv" ]] || python3 -m venv venv; }
 
-# OS Specific Aliases and Functions
 if [[ "$OSTYPE" == linux* ]]; then
-    # Run updates
     alias up="sudo apt update -y && sudo apt upgrade -y && sudo apt autoremove -y"
 fi
 
 if [[ "$OSTYPE" == darwin* ]]; then
-    # File visibility
     show() { defaults write com.apple.Finder AppleShowAllFiles true; killall Finder; }
     hide() { defaults write com.apple.Finder AppleShowAllFiles false; killall Finder; }
 
-    # Enhanced man pages
     manp() { man -t "$@" | open -f -a "Preview"; }
     manx() { open "x-man-page://$*"; }
 
-    # Power management
     power() {
         # Get connected charger info
         local power_info power_adapter wattage
@@ -155,7 +145,6 @@ if [[ "$OSTYPE" == darwin* ]]; then
     }
 fi
 
-# TMUX Aliases
 if command -v tmux &> /dev/null; then
     alias t="tmux new-session -A -s sesh"
     alias sesh="t"  # Alias for `t` - both attach to the "sesh" session
@@ -176,14 +165,12 @@ if command -v tmux &> /dev/null; then
     # Reset tmux session (works from inside or outside tmux)
     # Use -c flag to also clear tmux-resurrect saved state
     treset() {
-        # Clear resurrect saved state if -c flag provided
         if [[ "$1" == "-c" ]]; then
             rm -f ~/.tmux/resurrect/last 2>/dev/null
             echo "Cleared tmux-resurrect saved state"
         fi
 
         if [[ -n "$TMUX" ]]; then
-            # Inside tmux: create new session, switch to it, kill old one
             local old_session
             old_session=$(tmux display-message -p '#S')
             tmux new-session -d -s "sesh-tmp"
@@ -191,7 +178,6 @@ if command -v tmux &> /dev/null; then
             tmux kill-session -t "$old_session"
             tmux rename-session "sesh"
         else
-            # Outside tmux: kill and start fresh
             tmux kill-session -t sesh 2>/dev/null
             tmux new-session -s sesh
         fi
