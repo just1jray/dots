@@ -116,7 +116,7 @@ alias myip="curl -s ifconfig.me"
 
 # Python Virtual Environment
 alias activate="source ./venv/bin/activate"
-mkvenv() { [[ ! -d "./venv" ]] && python -m venv venv; }
+mkvenv() { [[ -d "./venv" ]] || python3 -m venv venv; }
 
 # OS Specific Aliases and Functions
 if [[ "$OSTYPE" == linux* ]]; then
@@ -136,15 +136,21 @@ if [[ "$OSTYPE" == darwin* ]]; then
     # Power management
     power() {
         # Get connected charger info
-        powerAdapter=$(system_profiler SPPowerDataType | grep "Power Adapter" | awk '{print $2}')
-        wattage=$(system_profiler SPPowerDataType | grep "Wattage" | awk '{print $3}')
+        local power_info power_adapter wattage
+        power_info=$(system_profiler SPPowerDataType) || return
+        power_adapter=$(printf '%s\n' "$power_info" | awk '/Power Adapter/ {print $2}')
+        wattage=$(printf '%s\n' "$power_info" | awk '/Wattage/ {print $3}')
 
         # Show charger info if connected
-        if [[ -z $powerAdapter && -z $wattage ]]; then
-            echo "No power adapter connected."
+        if [[ -z "$power_adapter" && -z "$wattage" ]]; then
+            printf '%s\n' "No power adapter connected."
         else
-            [[ -n $powerAdapter ]] && echo $powerAdapter
-            [[ -n $wattage ]] && echo "${wattage}W"
+            if [[ -n "$power_adapter" ]]; then
+                printf '%s\n' "$power_adapter"
+            fi
+            if [[ -n "$wattage" ]]; then
+                printf '%sW\n' "$wattage"
+            fi
         fi
     }
 fi
