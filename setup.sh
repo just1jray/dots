@@ -6,7 +6,6 @@
 
 set -euo pipefail
 
-# Color definitions
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
@@ -14,7 +13,6 @@ BLUE='\033[0;34m'
 BOLD='\033[1m'
 NC='\033[0m' # No Color
 
-# Configuration
 DEV_DIR="$HOME/Developer/src"
 TMUX_PLUGINS_DIR="$HOME/.tmux/plugins"
 VIM_CATPPUCCIN_DIR="$HOME/.vim/pack/themes/start/catppuccin"
@@ -33,7 +31,6 @@ source "$REPO_DIR/lib/agent-skills.sh"
 # shellcheck source=lib/rex.sh
 source "$REPO_DIR/lib/rex.sh"
 
-# Print usage information
 print_usage() {
     echo -e "${BOLD}Usage:${NC} $0 [options]"
     echo
@@ -82,7 +79,6 @@ print_usage() {
     echo "  ./update.sh --help"
 }
 
-# Parse command line arguments
 FORCE=false
 DRY_RUN=false
 SKIP_PLUGINS=false
@@ -159,7 +155,6 @@ if [ ${#PROFILES[@]} -eq 0 ]; then
     PROFILES=("minimal")
 fi
 
-# Check if a profile is active
 profile_active() {
     local target="$1"
     for p in "${PROFILES[@]}"; do
@@ -170,7 +165,6 @@ profile_active() {
     return 1
 }
 
-# Log functions
 log_info() {
     echo -e "${BLUE}[INFO]${NC} $1"
 }
@@ -187,7 +181,6 @@ log_error() {
     echo -e "${RED}[ERROR]${NC} $1"
 }
 
-# Check if command exists
 command_exists() {
     command -v "$1" >/dev/null 2>&1
 }
@@ -252,7 +245,6 @@ configure_noninteractive_git() {
     fi
 }
 
-# Check for required commands
 check_requirements() {
     log_info "Checking requirements..."
 
@@ -263,12 +255,10 @@ check_requirements() {
         missing_commands+=("git")
     fi
 
-    # zsh only needed for minimal profile
     if profile_active "minimal" && ! command_exists zsh; then
         missing_commands+=("zsh")
     fi
 
-    # Only check for vim, nvim, tmux when full profile is active
     if profile_active "full"; then
         for cmd in vim nvim tmux; do
             if ! command_exists "$cmd"; then
@@ -303,13 +293,11 @@ check_requirements() {
     fi
 }
 
-# Create necessary directories
 create_directories() {
     log_info "Creating necessary directories..."
 
     local directories=()
 
-    # Always create dev directory
     directories+=("$DEV_DIR")
 
     if profile_active "full"; then
@@ -332,7 +320,6 @@ create_directories() {
     done
 }
 
-# Install plugins
 install_plugins() {
     if [ "$SKIP_PLUGINS" = true ]; then
         log_info "Skipping plugin installation as requested."
@@ -347,7 +334,6 @@ install_plugins() {
 
     if profile_active "full"; then
         log_info "NVChad will be installed and configured for Neovim on first nvim launch"
-        # Install Tmux Plugin Manager and plugins
         if ! install_tmux_plugins; then
             record_failure "Tmux Plugin Manager install"
         fi
@@ -382,11 +368,9 @@ install_vim_catppuccin() {
     fi
 }
 
-# Install Tmux Plugin Manager and plugins
 install_tmux_plugins() {
     log_info "Setting up Tmux plugins..."
 
-    # Install Tmux Plugin Manager (tpm)
     if [ ! -d "$TMUX_PLUGINS_DIR/tpm" ]; then
         if [ "$DRY_RUN" = true ]; then
             log_info "Would install Tmux Plugin Manager (tpm)"
@@ -425,7 +409,6 @@ install_tmux_plugins() {
         fi
     fi
 
-    # Provide instructions for installing plugins via tpm
     if [ "$DRY_RUN" = false ]; then
         log_info "Tmux plugins installed. If you add new plugins to tmux.conf:"
         log_info "Run: ~/.tmux/plugins/tpm/bin/install_plugins"
@@ -621,7 +604,6 @@ link_config_files() {
 link_claude_extras() {
     local claude_target="$HOME/.claude"
 
-    # Register the portable hooks in the machine-local settings.json
     if ! merge_claude_hooks \
         "$REPO_DIR/claude/settings.hooks.json" \
         "$claude_target/settings.json" \
@@ -681,7 +663,6 @@ install_cursor_cli_config() {
     fi
 }
 
-# Install gitconfig.local template if not present
 install_gitconfig_local() {
     if ! profile_active "minimal"; then
         return
@@ -714,12 +695,10 @@ install_gitconfig_local() {
     fi
 }
 
-# Check NVChad installation
 check_nvchad() {
     echo
     log_info "Checking NVChad installation..."
 
-    # Check if nvim config symlink exists
     if [ -L "$HOME/.config/nvim" ]; then
         local target
         target=$(readlink "$HOME/.config/nvim")
@@ -731,7 +710,6 @@ check_nvchad() {
         return 1
     fi
 
-    # Check if init.lua exists
     if [ -f "$HOME/.config/nvim/init.lua" ]; then
         log_success "init.lua found"
     else
@@ -739,21 +717,18 @@ check_nvchad() {
         return 1
     fi
 
-    # Check if lazy.nvim is installed
     if [ -d "$HOME/.local/share/nvim/lazy/lazy.nvim" ]; then
         log_success "lazy.nvim plugin manager installed"
     else
         log_warning "lazy.nvim not installed (will be installed on first nvim launch)"
     fi
 
-    # Check if NVChad is installed
     if [ -d "$HOME/.local/share/nvim/lazy/NvChad" ]; then
         log_success "NVChad base plugin installed"
     else
         log_warning "NVChad base plugin not installed (will be installed on first nvim launch)"
     fi
 
-    # Check neovim version
     if command_exists nvim; then
         local nvim_version
         nvim_version=$(nvim --version | head -n1)
@@ -763,7 +738,6 @@ check_nvchad() {
     echo
 }
 
-# Install NVChad plugins
 install_nvchad() {
     if [ "$SKIP_PLUGINS" = true ]; then
         log_info "Skipping NVChad plugin installation as requested."
@@ -787,7 +761,6 @@ install_nvchad() {
         return
     fi
 
-    # Run nvim headlessly to install plugins
     local install_output
     install_output=$(mktemp)
     if nvim --headless "+Lazy! sync" +qa </dev/null > "$install_output" 2>&1; then
@@ -799,7 +772,6 @@ install_nvchad() {
     rm -f "$install_output"
 }
 
-# Install JetBrains Mono Nerd Font
 install_font() {
     if [ "$INSTALL_FONT" = false ]; then
         return
@@ -878,7 +850,6 @@ install_font() {
                         record_failure "JetBrains Mono Nerd Font"
                     fi
 
-                    # On Linux, refresh font cache
                     if [[ "$(uname)" == "Linux" ]] && command_exists fc-cache; then
                         log_info "Updating font cache..."
                         if fc-cache -fv >/dev/null 2>&1; then
@@ -1263,9 +1234,7 @@ suggest_login_shell() {
     esac
 }
 
-# Main function
 main() {
-    # If check-nvchad flag is set, only run the check
     if [ "$CHECK_NVCHAD_ONLY" = true ]; then
         echo -e "${BOLD}NVChad Status Check${NC}"
         echo "===================="
@@ -1346,7 +1315,6 @@ main() {
     fi
 }
 
-# Run the main function
 main
 
 exit 0

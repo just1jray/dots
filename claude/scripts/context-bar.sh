@@ -42,7 +42,6 @@ else
     hash=$RANDOM
 fi
 
-# Color codes
 C_RESET='\033[0m'
 C_GRAY='\033[38;5;245m'      # explicit gray for default text
 C_BAR_EMPTY='\033[38;5;238m'
@@ -111,7 +110,6 @@ if [[ -n "$cwd" ]]; then
             remote_val=""
 
             if [[ -n "$branch_val" ]]; then
-                # Check sync status with upstream
                 # shellcheck disable=SC1083  # @{upstream} is valid git syntax
                 upstream=$(git -C "$cwd" rev-parse --symbolic-full-name @{upstream} 2>/dev/null || true)
                 if [[ -n "$upstream" ]]; then
@@ -466,7 +464,6 @@ if [[ -n "$branch" && -n "$remote_url" ]]; then
     branch_display="\033]8;;${remote_url}/tree/${branch}\a${branch}\033]8;;\a"
 fi
 
-# Line 1: Directory and git info
 line1="${C_GRAY}📦 ${dir_display}"
 if [[ -n "$branch" ]]; then
     git_status_str=""
@@ -477,7 +474,6 @@ elif [[ "$is_git" == false ]]; then
 fi
 line1+="${C_RESET}"
 
-# Line 2: Model and context usage
 line2="🧿 ${C_ACCENT}${model}${C_GRAY} / ${ctx}${C_RESET}"
 
 printf '%b\n' "$line1"
