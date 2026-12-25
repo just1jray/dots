@@ -65,6 +65,9 @@ jobs:
       - name: zsh/aliases regression tests
         run: /bin/bash tests/zsh-aliases-regression.sh
 
+      - name: Property tests for past bugs
+        run: /bin/bash tests/property-regression.sh
+
       - name: Claude hook tests
         run: |
           status=0
