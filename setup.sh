@@ -709,6 +709,7 @@ install_gitconfig_local() {
             log_info "Edit $target_file to set your git identity (name and email)"
         else
             log_error "Failed to copy gitconfig.local template"
+            record_failure "gitconfig.local template copy"
         fi
     fi
 }
