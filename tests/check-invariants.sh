@@ -69,9 +69,10 @@ check_tmux_conf() {
         return 0
     fi
 
-    local tmp sock out status flavor
+    local tmp sock1 sock2 out status flavor
     tmp=$(mktemp -d)
-    sock="$tmp/s"
+    sock1="$tmp/s1"
+    sock2="$tmp/s2"
     mkdir -p "$tmp/home/.tmux/plugins/tpm"
     printf '#!/bin/sh\nexit 0\n' >"$tmp/home/.tmux/plugins/tpm/tpm"
     chmod +x "$tmp/home/.tmux/plugins/tpm/tpm"
@@ -80,18 +81,18 @@ check_tmux_conf() {
     out=$(
         unset TMUX TMUX_PANE
         HOME="$tmp/home" TMUX_TMPDIR="$tmp" \
-            tmux -S "$sock" -f /dev/null new-session -d -s inv 'sleep 60' 2>&1 || exit $?
+            tmux -S "$sock1" -f /dev/null new-session -d -s inv 'sleep 60' 2>&1 || exit $?
         HOME="$tmp/home" TMUX_TMPDIR="$tmp" \
-            tmux -S "$sock" source-file "$conf" 2>&1
+            tmux -S "$sock1" source-file "$conf" 2>&1
     ) || status=$?
     flavor=$(
         unset TMUX TMUX_PANE
         HOME="$tmp/home" TMUX_TMPDIR="$tmp" \
-            tmux -S "$sock" show-options -gqv @catppuccin_flavor 2>/dev/null || true
+            tmux -S "$sock1" show-options -gqv @catppuccin_flavor 2>/dev/null || true
     )
     (
         unset TMUX TMUX_PANE
-        HOME="$tmp/home" TMUX_TMPDIR="$tmp" tmux -S "$sock" kill-server 2>/dev/null || true
+        HOME="$tmp/home" TMUX_TMPDIR="$tmp" tmux -S "$sock1" kill-server 2>/dev/null || true
     )
     if [ "$status" -ne 0 ] || [ -n "$out" ]; then
         note "tmux/tmux.conf: failed to load without catppuccin.tmux (status=$status): $out"
@@ -108,13 +109,13 @@ check_tmux_conf() {
     out=$(
         unset TMUX TMUX_PANE
         HOME="$tmp/home" TMUX_TMPDIR="$tmp" \
-            tmux -S "$sock" -f /dev/null new-session -d -s inv 'sleep 60' 2>&1 || exit $?
+            tmux -S "$sock2" -f /dev/null new-session -d -s inv 'sleep 60' 2>&1 || exit $?
         HOME="$tmp/home" TMUX_TMPDIR="$tmp" \
-            tmux -S "$sock" source-file "$conf" 2>&1
+            tmux -S "$sock2" source-file "$conf" 2>&1
     ) || status=$?
     (
         unset TMUX TMUX_PANE
-        HOME="$tmp/home" TMUX_TMPDIR="$tmp" tmux -S "$sock" kill-server 2>/dev/null || true
+        HOME="$tmp/home" TMUX_TMPDIR="$tmp" tmux -S "$sock2" kill-server 2>/dev/null || true
     )
     if [ "$status" -ne 0 ] || [ -n "$out" ]; then
         note "tmux/tmux.conf: failed to load with catppuccin.tmux (status=$status): $out"
