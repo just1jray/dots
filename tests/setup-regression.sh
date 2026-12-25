@@ -1426,6 +1426,59 @@ test_real_files_and_directories_are_backed_up_intact() {
         "nested files should be in the backup"
 }
 
+# An app can save its config between the backup and the link. $1 is the tool
+# setup runs in that window: mv saves just after the backup, ln just before
+# the link itself.
+check_late_save_is_kept() {
+    local tool=$1
+    new_case "late-save-$tool"
+    fake_minimal_commands
+    mkdir -p "$HOME/.config/ghostty"
+    printf 'old zshrc\n' >"$HOME/.zshrc"
+    printf 'old config\n' >"$HOME/.config/ghostty/config"
+    export REAL_TOOL="$TOOLS_BIN/$tool"
+    write_fake "$tool" \
+        'save() {' \
+        '    case " $* " in' \
+        '        *" $HOME/.zshrc "*) printf "new zshrc\n" >"$HOME/.zshrc" ;;' \
+        '        *" $HOME/.config/ghostty "*)' \
+        '            mkdir -p "$HOME/.config/ghostty"' \
+        '            printf "new config\n" >"$HOME/.config/ghostty/config" ;;' \
+        '    esac' \
+        '}' \
+        '[ "${0##*/}" != ln ] || save "$@"' \
+        '"$REAL_TOOL" "$@" || exit' \
+        '[ "${0##*/}" != mv ] || save "$@"'
+
+    run_setup --profile minimal --skip-plugins
+
+    assert_eq "1" "$SETUP_STATUS" "$tool: a refused link must fail setup"
+    [ ! -L "$HOME/.zshrc" ] || fail "$tool: the new file must not be replaced by a link"
+    assert_eq "new zshrc" "$(cat "$HOME/.zshrc")" "$tool: the new file should be kept"
+    assert_eq "old zshrc" "$(cat "$HOME"/.zshrc.old_*)" "$tool: the backup should be kept"
+    assert_eq "config" "$(ls -A "$HOME/.config/ghostty")" \
+        "$tool: the new directory should hold only what the app wrote"
+    assert_eq "new config" "$(cat "$HOME/.config/ghostty/config")" \
+        "$tool: the new directory's file should be kept"
+    assert_contains "Not linked, $HOME/.zshrc appeared after the backup" "$OUTPUT" \
+        "$tool: the refused file should be named"
+    assert_contains "Not linked, $HOME/.config/ghostty appeared after the backup" "$OUTPUT" \
+        "$tool: the refused directory should be named"
+    assert_contains "Setup finished with failures: 2 config link(s)" "$OUTPUT" \
+        "$tool: the summary should count the refused links"
+    [ -L "$HOME/.zshenv" ] || fail "$tool: other links should still be created"
+
+    rm -f "$FAKE_BIN/$tool"
+    run_setup --profile minimal --skip-plugins
+    assert_eq "0" "$SETUP_STATUS" "$tool: a rerun should succeed"
+    assert_eq "$REPO_ROOT/zsh/zshrc" "$(readlink "$HOME/.zshrc")" "$tool: a rerun should link"
+}
+
+test_file_saved_after_backup_is_kept() {
+    check_late_save_is_kept mv
+    check_late_save_is_kept ln
+}
+
 test_setup_dry_run_leaves_home_identical() {
     new_case dry-run-home
     mkdir -p "$HOME/.config/nvim" "$HOME/.claude/hooks"
@@ -1576,6 +1629,7 @@ tests=(
     test_foreign_symlink_is_backed_up
     test_managed_symlink_from_old_checkout_is_replaced
     test_real_files_and_directories_are_backed_up_intact
+    test_file_saved_after_backup_is_kept
     test_setup_dry_run_leaves_home_identical
     test_gitconfig_local_survives_a_rerun
     test_user_hooks_moved_aside_are_named
