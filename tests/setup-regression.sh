@@ -1426,6 +1426,29 @@ test_real_files_and_directories_are_backed_up_intact() {
         "nested files should be in the backup"
 }
 
+test_backups_in_the_same_second_are_all_kept() {
+    new_case same-second-backups
+    fake_minimal_commands
+    write_fake date 'printf "%s\n" 2026-01-02_03-04-05'
+    local backup="$HOME/.zshrc.old_2026-01-02_03-04-05"
+    local content
+
+    # A dangling symlink still holds the name, though -e says it is not there.
+    ln -s "$CASE_ROOT/gone" "$HOME/.zshrc"
+    run_setup --profile minimal --skip-plugins
+    assert_eq "0" "$SETUP_STATUS" "setup over a dangling symlink should succeed"
+    for content in first second; do
+        rm "$HOME/.zshrc"
+        printf '%s\n' "$content" >"$HOME/.zshrc"
+        run_setup --profile minimal --skip-plugins
+        assert_eq "0" "$SETUP_STATUS" "setup over the $content file should succeed"
+    done
+
+    [ -L "$backup" ] || fail "a later backup must not replace the symlink's backup"
+    assert_eq "first" "$(cat "$backup.1")" "the first file should keep its own backup"
+    assert_eq "second" "$(cat "$backup.2")" "the second file should get its own backup"
+}
+
 test_setup_dry_run_leaves_home_identical() {
     new_case dry-run-home
     mkdir -p "$HOME/.config/nvim" "$HOME/.claude/hooks"
@@ -1590,6 +1613,7 @@ tests=(
     test_foreign_symlink_is_backed_up
     test_managed_symlink_from_old_checkout_is_replaced
     test_real_files_and_directories_are_backed_up_intact
+    test_backups_in_the_same_second_are_all_kept
     test_setup_dry_run_leaves_home_identical
     test_gitconfig_local_survives_a_rerun
     test_gitconfig_local_copy_failure_is_reported
