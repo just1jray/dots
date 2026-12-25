@@ -63,9 +63,19 @@ jobs:
         run: /bin/bash tests/update-regression.sh
 
       # The script skips itself when zsh is missing, and the Ubuntu runner has none.
+      # GitHub's ubuntu image leaves some zsh fpath dirs group-writable. Without a
+      # TTY, compinit's insecure-dir prompt aborts and unfunctions compdef, so the
+      # offline-Zinit fallback cases fail with COMPDEF=0. A clean ubuntu:24.04
+      # container does not hit this. Drop group/other write bits before the tests.
       - name: Install zsh
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y zsh
+        run: |
+          sudo apt-get update && sudo apt-get install -y zsh
+          sudo chmod -R go-w \
+            /usr/local/share/zsh \
+            /usr/share/zsh/vendor-functions \
+            /usr/share/zsh/vendor-completions \
+            2>/dev/null || true
 
       - name: zshrc regression tests
         run: /bin/bash tests/zshrc-regression.sh
