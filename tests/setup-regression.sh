@@ -603,6 +603,58 @@ test_foreign_symlink_is_backed_up() {
     done
 }
 
+# With ~/.claude linked to the clone's claude/, each destination there is the
+# source itself. Runs on a copy: the bug moved files out of the clone.
+test_destination_inside_the_clone_is_left_alone() {
+    new_case self-link
+    fake_minimal_commands
+    fake_agent_skills
+    local clone="$CASE_ROOT/clone"
+    local mode item
+    mkdir -p "$clone"
+    cp -R "$REPO_ROOT/." "$clone"
+    ln -s "$clone/claude" "$HOME/.claude"
+
+    for mode in --dry-run --yes --yes --force; do
+        set +e
+        "$BASH" "$clone/setup.sh" --profile ai --skip-plugins "$mode" >"$OUTPUT" 2>&1
+        SETUP_STATUS=$?
+        set -e
+
+        assert_eq "0" "$SETUP_STATUS" "setup $mode should succeed when ~/.claude is the clone's claude/"
+        for item in hooks scripts CLAUDE.md; do
+            assert_contains "Already in place: $HOME/.claude/$item" "$OUTPUT" \
+                "setup $mode should report $item as in place"
+            [ ! -L "$clone/claude/$item" ] || fail "setup $mode must not link claude/$item to itself"
+            (PATH="$HOST_PATH" && diff -r "$REPO_ROOT/claude/$item" "$clone/claude/$item") >/dev/null \
+                || fail "setup $mode must leave the clone's claude/$item unchanged"
+        done
+        if ls -d "$clone"/claude/*.backup_* "$clone"/claude/CLAUDE.md.old_* >/dev/null 2>&1; then
+            fail "setup $mode must not back up the clone's own files"
+        fi
+    done
+}
+
+# A hard link shares the source's inode but is a separate file, which git
+# replaces on the next pull. It still gets a backup and a symlink.
+test_hard_link_to_source_is_replaced() {
+    new_case hard-link
+    fake_minimal_commands
+    local clone="$CASE_ROOT/clone"
+    mkdir -p "$clone"
+    cp -R "$REPO_ROOT/." "$clone"
+    ln "$clone/zsh/zshrc" "$HOME/.zshrc"
+
+    set +e
+    "$BASH" "$clone/setup.sh" --profile minimal --skip-plugins >"$OUTPUT" 2>&1
+    SETUP_STATUS=$?
+    set -e
+
+    assert_eq "0" "$SETUP_STATUS" "a hard link should not fail setup"
+    [ -L "$HOME/.zshrc" ] || fail "a hard link should be replaced by a symlink"
+    ls "$HOME"/.zshrc.old_* >/dev/null 2>&1 || fail "the hard link should be backed up"
+}
+
 test_managed_symlink_from_old_checkout_is_replaced() {
     new_case old-checkout-link
     fake_minimal_commands
@@ -1459,6 +1511,8 @@ tests=(
     test_zshrc_rex_path_is_last
     test_foreign_symlink_is_backed_up
     test_managed_symlink_from_old_checkout_is_replaced
+    test_destination_inside_the_clone_is_left_alone
+    test_hard_link_to_source_is_replaced
     test_real_files_and_directories_are_backed_up_intact
     test_setup_dry_run_leaves_home_identical
     test_gitconfig_local_survives_a_rerun

@@ -492,7 +492,7 @@ backup_config_file() {
 
 # Symlink $1 to $2. $3 is the repo-relative source, $4 is "optional" when a
 # missing source is expected, $5 is passed on to backup_config_file.
-# A link that already points at $1 is left alone. Returns 1 on failure.
+# A $2 that already resolves to $1 is left alone. Returns 1 on failure.
 link_item() {
     local source_path="$1"
     local target_path="$2"
@@ -508,6 +508,16 @@ link_item() {
 
     if [ -L "$target_path" ] && [ -e "$target_path" ] \
         && [ "$(readlink "$target_path")" = "$source_path" ]; then
+        return 0
+    fi
+
+    # The destination can be the source itself, reached through a symlink or a
+    # symlinked parent such as ~/.claude. Moving it would empty the clone.
+    # A hard link in another directory is a separate file and is replaced.
+    if [ "$target_path" -ef "$source_path" ] \
+        && { [ -L "$target_path" ] \
+            || [ "$(dirname "$target_path")" -ef "$(dirname "$source_path")" ]; }; then
+        log_info "Already in place: $target_path"
         return 0
     fi
 
