@@ -238,6 +238,20 @@ confirm_continue_missing() {
     fi
 }
 
+# Prevent git and ssh from blocking on credential or host-key prompts when
+# stdin is not a terminal (matches update.sh).
+configure_noninteractive_git() {
+    if [ -t 0 ]; then
+        return 0
+    fi
+    export GIT_TERMINAL_PROMPT=0
+    export GIT_EDITOR=true
+    export GIT_PAGER=cat
+    if [ -z "${GIT_SSH_COMMAND:-}" ]; then
+        export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
+    fi
+}
+
 # Check for required commands
 check_requirements() {
     log_info "Checking requirements..."
@@ -401,7 +415,7 @@ install_tmux_plugins() {
             log_info "Installing tmux plugins via TPM..."
             local tpm_output
             tpm_output=$(mktemp)
-            if "$TMUX_PLUGINS_DIR/tpm/bin/install_plugins" >"$tpm_output" 2>&1; then
+            if "$TMUX_PLUGINS_DIR/tpm/bin/install_plugins" </dev/null >"$tpm_output" 2>&1; then
                 log_success "Tmux plugins installed successfully"
             else
                 log_warning "TPM plugin installation reported errors:"
@@ -603,7 +617,7 @@ link_config_files() {
     fi
 }
 
-# Hook registration and agent skills for the ai profile.
+# Hook registration for the ai profile.
 link_claude_extras() {
     local claude_target="$HOME/.claude"
 
@@ -614,9 +628,6 @@ link_claude_extras() {
         "$claude_target/hooks"; then
         record_failure "Claude hook merge"
     fi
-
-    # Skills and commands moved to the agent-skills repo (lib/agent-skills.sh)
-    sync_agent_skills
 }
 
 # The homelab skills source ~/.config/homelab/devices.env
@@ -778,7 +789,7 @@ install_nvchad() {
     # Run nvim headlessly to install plugins
     local install_output
     install_output=$(mktemp)
-    if nvim --headless "+Lazy! sync" +qa > "$install_output" 2>&1; then
+    if nvim --headless "+Lazy! sync" +qa </dev/null > "$install_output" 2>&1; then
         log_success "NVChad plugins installed successfully"
     else
         log_warning "NVChad plugin installation may have errors. Output:"
@@ -1276,6 +1287,7 @@ main() {
     log_info "Active profiles: ${PROFILES[*]}"
     echo
 
+    configure_noninteractive_git
     add_brew_to_path
     install_brew_packages
     if ! install_profile_packages; then
@@ -1294,6 +1306,10 @@ main() {
     install_gitconfig_local
     install_cursor_cli_config
     install_homelab_devices_env
+    # After Cursor config so ~/.cursor already exists when agent-skills links into it.
+    if profile_active "ai"; then
+        sync_agent_skills
+    fi
     # After linking: TPM reads its @plugin list from ~/.tmux.conf.
     install_plugins
 

@@ -500,6 +500,49 @@ test_update_cursor_failure_is_aggregated() {
         "failed update merge should leave live config untouched"
 }
 
+test_update_cursor_invalid_and_empty_json_fail_in_dry_run() {
+    new_case cursor-empty-dry-run
+    mkdir -p "$HOME/.cursor"
+    : >"$HOME/.cursor/cli-config.json"
+
+    run_update --dry-run --profile ai
+
+    assert_eq "1" "$UPDATE_STATUS" "empty Cursor config should fail in dry run"
+    assert_contains "Dry run found 1 config failure(s)" "$OUTPUT" \
+        "dry run should report config failure"
+    assert_eq "" "$(cat "$HOME/.cursor/cli-config.json")" \
+        "dry run must not touch empty Cursor config"
+
+    new_case cursor-invalid-dry-run
+    mkdir -p "$HOME/.cursor"
+    printf '{invalid\n' >"$HOME/.cursor/cli-config.json"
+
+    run_update --dry-run --profile ai
+
+    assert_eq "1" "$UPDATE_STATUS" "invalid Cursor JSON should fail in dry run"
+    assert_contains "Dry run found 1 config failure(s)" "$OUTPUT" \
+        "dry run should report invalid JSON as a config failure"
+    assert_eq "{invalid" "$(tr -d '\n' <"$HOME/.cursor/cli-config.json")" \
+        "dry run must not touch invalid Cursor config"
+}
+
+test_update_cursor_merge_is_idempotent() {
+    new_case cursor-idempotent
+
+    run_update --profile ai
+    assert_eq "0" "$UPDATE_STATUS" "first AI update should succeed"
+    cp "$HOME/.cursor/cli-config.json" "$CASE_ROOT/first.json"
+
+    run_update --profile ai
+    assert_eq "0" "$UPDATE_STATUS" "second AI update should succeed"
+    cmp -s "$CASE_ROOT/first.json" "$HOME/.cursor/cli-config.json" || \
+        fail "second AI update must leave cli-config.json byte-identical"
+    assert_contains "Cursor CLI preferences already up to date" "$OUTPUT" \
+        "unchanged Cursor config should be reported as up to date"
+    assert_not_contains "Merged Cursor CLI preferences" "$OUTPUT" \
+        "unchanged Cursor config should not be rewritten"
+}
+
 test_update_dry_run_is_noninteractive_on_linux_and_darwin() {
     local os
     for os in Linux Darwin; do
@@ -570,6 +613,27 @@ test_ai_update_installs_agent_skills() {
 
     assert_eq "0" "$UPDATE_STATUS" "ai update should succeed"
     [ -e "$CASE_ROOT/installed" ] || fail "update should run the agent-skills installer"
+}
+
+test_ai_update_creates_cursor_dir_before_agent_skills() {
+    new_case agent-skills-cursor-order
+    AGENT_SKILLS_DIR="$CASE_ROOT/agent-skills"
+    export AGENT_SKILLS_DIR
+    mkdir -p "$AGENT_SKILLS_DIR/.git" "$AGENT_SKILLS_DIR/scripts"
+    cat >"$AGENT_SKILLS_DIR/scripts/install.sh" <<EOF
+#!/usr/bin/env bash
+if [ -d "\$HOME/.cursor" ]; then
+    printf 'cursor-present\n' >"$CASE_ROOT/state"
+else
+    printf 'cursor-missing\n' >"$CASE_ROOT/state"
+fi
+EOF
+
+    run_update --profile ai
+
+    assert_eq "0" "$UPDATE_STATUS" "ai update should succeed"
+    assert_eq "cursor-present" "$(cat "$CASE_ROOT/state")" \
+        "Cursor config directory should exist before agent-skills/scripts/install.sh runs"
 }
 
 test_invalid_settings_json_is_a_relink_failure() {
@@ -945,10 +1009,13 @@ tests=(
     test_ai_profile_is_detected_from_claude_links
     test_update_cursor_merge_preserves_live_state
     test_update_cursor_failure_is_aggregated
+    test_update_cursor_invalid_and_empty_json_fail_in_dry_run
+    test_update_cursor_merge_is_idempotent
     test_update_dry_run_is_noninteractive_on_linux_and_darwin
     test_ai_relink_registers_hooks
     test_update_removes_only_the_retired_hook
     test_ai_update_installs_agent_skills
+    test_ai_update_creates_cursor_dir_before_agent_skills
     test_invalid_settings_json_is_a_relink_failure
     test_pull_that_changes_updater_reexecs_once
     test_unchanged_pull_does_not_reexec

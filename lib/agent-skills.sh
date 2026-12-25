@@ -25,8 +25,10 @@ sync_agent_skills() {
             log_warning "Could not clone $AGENT_SKILLS_REPO; skipping agent skills"
             return 0
         fi
-    elif [ "$mode" = pull ] && [ "${DRY_RUN:-false}" != true ]; then
-        if ! git -C "$AGENT_SKILLS_DIR" pull -q --ff-only; then
+    elif [ "$mode" = pull ]; then
+        if [ "${DRY_RUN:-false}" = true ]; then
+            log_info "Would fast-forward agent skills: $AGENT_SKILLS_DIR"
+        elif ! git -C "$AGENT_SKILLS_DIR" pull -q --ff-only; then
             log_warning "Could not fast-forward $AGENT_SKILLS_DIR; installing its current checkout"
         fi
     fi

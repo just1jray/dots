@@ -435,6 +435,49 @@ test_cursor_symlink_target_is_refused() {
         "symlink target should not be modified"
 }
 
+test_cursor_empty_and_non_object_json_are_rejected() {
+    new_case cursor-empty-json
+    mkdir -p "$HOME/.cursor"
+    : >"$HOME/.cursor/cli-config.json"
+
+    run_setup --dry-run --profile ai --skip-plugins --yes
+    assert_eq "1" "$SETUP_STATUS" "empty Cursor config should fail in dry run too"
+    assert_contains "Failed to merge Cursor CLI config with jq" "$OUTPUT" \
+        "dry run should report invalid target JSON"
+
+    run_setup --profile ai --skip-plugins --yes
+    assert_eq "1" "$SETUP_STATUS" "empty Cursor config should be a reported failure"
+    assert_eq "" "$(cat "$HOME/.cursor/cli-config.json")" \
+        "empty Cursor config must remain untouched"
+
+    new_case cursor-null-json
+    mkdir -p "$HOME/.cursor"
+    printf 'null\n' >"$HOME/.cursor/cli-config.json"
+
+    run_setup --profile ai --skip-plugins --yes
+    assert_eq "1" "$SETUP_STATUS" "non-object Cursor config (null) should be rejected"
+    assert_eq "null" "$(cat "$HOME/.cursor/cli-config.json")" \
+        "non-object Cursor config must remain untouched"
+}
+
+test_cursor_merge_is_idempotent() {
+    new_case cursor-idempotent
+    fake_agent_skills
+
+    run_setup --profile ai --skip-plugins --yes
+    assert_eq "0" "$SETUP_STATUS" "first Cursor merge should succeed"
+    cp "$HOME/.cursor/cli-config.json" "$CASE_ROOT/first.json"
+
+    run_setup --profile ai --skip-plugins --yes
+    assert_eq "0" "$SETUP_STATUS" "second Cursor merge should succeed"
+    cmp -s "$CASE_ROOT/first.json" "$HOME/.cursor/cli-config.json" || \
+        fail "second Cursor merge must leave cli-config.json byte-identical"
+    assert_contains "Cursor CLI preferences already up to date" "$OUTPUT" \
+        "unchanged Cursor config should be reported as up to date"
+    assert_not_contains "Merged Cursor CLI preferences" "$OUTPUT" \
+        "unchanged Cursor config should not be rewritten"
+}
+
 test_tracked_cursor_config_has_no_permissions() {
     "$JQ_BIN" -e 'has("permissions") | not' "$REPO_ROOT/cursor/cli-config.json" >/dev/null \
         || fail "tracked Cursor preferences must never contain permissions"
@@ -835,6 +878,42 @@ test_ai_setup_installs_agent_skills() {
     assert_eq "0" "$SETUP_STATUS" "ai setup should succeed"
     assert_eq "1" "$(count_matches "agent-skills install" "$TOOL_LOG")" \
         "the agent-skills installer should run once"
+}
+
+test_ai_setup_creates_cursor_dir_before_agent_skills() {
+    new_case agent-skills-cursor-order
+    AGENT_SKILLS_DIR="$CASE_ROOT/agent-skills"
+    export AGENT_SKILLS_DIR
+    mkdir -p "$AGENT_SKILLS_DIR/.git" "$AGENT_SKILLS_DIR/scripts"
+    cat >"$AGENT_SKILLS_DIR/scripts/install.sh" <<'EOF'
+#!/usr/bin/env bash
+if [ -d "$HOME/.cursor" ]; then
+    printf 'cursor-dir-present\n' >>"$TOOL_LOG"
+else
+    printf 'cursor-dir-missing\n' >>"$TOOL_LOG"
+fi
+EOF
+
+    run_setup --profile ai --skip-plugins --yes
+
+    assert_eq "0" "$SETUP_STATUS" "ai setup should succeed"
+    assert_contains "cursor-dir-present" "$TOOL_LOG" \
+        "Cursor config directory should exist before agent-skills/scripts/install.sh runs"
+}
+
+test_setup_configures_noninteractive_git_without_tty() {
+    new_case noninteractive-git
+    AGENT_SKILLS_DIR="$CASE_ROOT/no-such-clone"
+    export AGENT_SKILLS_DIR
+    write_fake git \
+        'printf "git-env prompt=%s ssh=%s\n" "${GIT_TERMINAL_PROMPT:-unset}" "${GIT_SSH_COMMAND:-unset}" >>"$TOOL_LOG"' \
+        'exit 1'
+
+    run_setup --profile ai --skip-plugins --yes </dev/null
+
+    assert_eq "0" "$SETUP_STATUS" "failed private skills clone should still warn and succeed"
+    assert_contains "git-env prompt=0 ssh=ssh -o BatchMode=yes" "$TOOL_LOG" \
+        "non-TTY setup should prevent git and ssh from prompting"
 }
 
 test_missing_agent_skills_is_only_a_warning() {
@@ -1448,6 +1527,8 @@ tests=(
     test_cursor_invalid_json_is_controlled
     test_cursor_jq_failure_is_controlled
     test_cursor_symlink_target_is_refused
+    test_cursor_empty_and_non_object_json_are_rejected
+    test_cursor_merge_is_idempotent
     test_tracked_cursor_config_has_no_permissions
     test_setup_dry_run_is_noninteractive_on_linux_and_darwin
     test_setup_from_another_cwd_links_this_clone
@@ -1474,6 +1555,8 @@ tests=(
     test_retired_hook_is_removed_and_user_hooks_survive
     test_invalid_settings_json_does_not_abort
     test_ai_setup_installs_agent_skills
+    test_ai_setup_creates_cursor_dir_before_agent_skills
+    test_setup_configures_noninteractive_git_without_tty
     test_missing_agent_skills_is_only_a_warning
     test_devices_env_template_is_copied_once
     test_tpm_clone_failure_does_not_abort
