@@ -5,6 +5,8 @@
 #   - no script uses bash 4 syntax. macOS /bin/bash is 3.2, and `bash -n` on
 #     bash 5 does not catch this
 #   - every script parses, and lib/dots-root.sh, shared with zsh, parses there too
+#   - tmux/tmux.conf guards optional Catppuccin loading and loads cleanly
+#     without Catppuccin installed (and runs it when present)
 #
 # Run: bash tests/check-invariants.sh
 set -euo pipefail
@@ -43,6 +45,88 @@ bash4_lines() {
     awk '!/^[[:space:]]*#/ { print NR ": " $0 }' "$1" | grep -E "$BASH4_PATTERNS" || true
 }
 
+has_unguarded_catppuccin_run() {
+    awk '
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*(run|run-shell)[[:space:]].*catppuccin\.tmux/ { found = 1 }
+        END { exit !found }
+    ' "$1"
+}
+
+check_tmux_conf() {
+    local conf="$ROOT/tmux/tmux.conf"
+    if has_unguarded_catppuccin_run "$conf"; then
+        note "tmux/tmux.conf: catppuccin.tmux load must be guarded"
+    fi
+    if ! grep -Fq 'if "test -f ~/.tmux/plugins/tmux/catppuccin.tmux"' "$conf"; then
+        note "tmux/tmux.conf: missing test -f guard for catppuccin.tmux"
+    fi
+    if ! grep -Fq 'set -g @catppuccin_flavor "mocha"' "$conf"; then
+        note "tmux/tmux.conf: missing Catppuccin Mocha flavor setting"
+    fi
+
+    if ! command -v tmux >/dev/null 2>&1; then
+        return 0
+    fi
+
+    local tmp sock1 sock2 out status flavor
+    tmp=$(mktemp -d)
+    sock1="$tmp/s1"
+    sock2="$tmp/s2"
+    mkdir -p "$tmp/home/.tmux/plugins/tpm"
+    printf '#!/bin/sh\nexit 0\n' >"$tmp/home/.tmux/plugins/tpm/tpm"
+    chmod +x "$tmp/home/.tmux/plugins/tpm/tpm"
+
+    status=0
+    out=$(
+        unset TMUX TMUX_PANE
+        HOME="$tmp/home" TMUX_TMPDIR="$tmp" \
+            tmux -S "$sock1" -f /dev/null new-session -d -s inv 'sleep 60' 2>&1 || exit $?
+        HOME="$tmp/home" TMUX_TMPDIR="$tmp" \
+            tmux -S "$sock1" source-file "$conf" 2>&1
+    ) || status=$?
+    flavor=$(
+        unset TMUX TMUX_PANE
+        HOME="$tmp/home" TMUX_TMPDIR="$tmp" \
+            tmux -S "$sock1" show-options -gqv @catppuccin_flavor 2>/dev/null || true
+    )
+    (
+        unset TMUX TMUX_PANE
+        HOME="$tmp/home" TMUX_TMPDIR="$tmp" tmux -S "$sock1" kill-server 2>/dev/null || true
+    )
+    if [ "$status" -ne 0 ] || [ -n "$out" ]; then
+        note "tmux/tmux.conf: failed to load without catppuccin.tmux (status=$status): $out"
+    fi
+    if [ "$flavor" != "mocha" ]; then
+        note "tmux/tmux.conf: expected @catppuccin_flavor=mocha, got '$flavor'"
+    fi
+
+    mkdir -p "$tmp/home/.tmux/plugins/tmux"
+    printf '#!/bin/sh\n: >"%s/loaded"\n' "$tmp" >"$tmp/home/.tmux/plugins/tmux/catppuccin.tmux"
+    chmod +x "$tmp/home/.tmux/plugins/tmux/catppuccin.tmux"
+
+    status=0
+    out=$(
+        unset TMUX TMUX_PANE
+        HOME="$tmp/home" TMUX_TMPDIR="$tmp" \
+            tmux -S "$sock2" -f /dev/null new-session -d -s inv 'sleep 60' 2>&1 || exit $?
+        HOME="$tmp/home" TMUX_TMPDIR="$tmp" \
+            tmux -S "$sock2" source-file "$conf" 2>&1
+    ) || status=$?
+    (
+        unset TMUX TMUX_PANE
+        HOME="$tmp/home" TMUX_TMPDIR="$tmp" tmux -S "$sock2" kill-server 2>/dev/null || true
+    )
+    if [ "$status" -ne 0 ] || [ -n "$out" ]; then
+        note "tmux/tmux.conf: failed to load with catppuccin.tmux (status=$status): $out"
+    fi
+    if [ ! -f "$tmp/loaded" ]; then
+        note "tmux/tmux.conf: guarded catppuccin.tmux did not run when present"
+    fi
+
+    rm -rf "$tmp"
+}
+
 lint_repo() {
     local file rel found
     while IFS= read -r file; do
@@ -63,6 +147,8 @@ lint_repo() {
     if command -v zsh >/dev/null 2>&1 && ! zsh -n "$ROOT/lib/dots-root.sh"; then
         note "lib/dots-root.sh: does not parse in zsh"
     fi
+
+    check_tmux_conf
 }
 
 # A checker that finds nothing looks the same as a clean repo, so try each
@@ -120,6 +206,18 @@ make 2>&1 | tee log &
 a) echo a ;;
 shopt -s nullglob
 EOF
+
+    printf '%s\n' 'run ~/.tmux/plugins/tmux/catppuccin.tmux' >"$tmp/tmux-bad.conf"
+    has_unguarded_catppuccin_run "$tmp/tmux-bad.conf" \
+        || note "self-test: unguarded catppuccin run was accepted"
+    printf '%s\n' "run-shell '~/.tmux/plugins/tmux/catppuccin.tmux'" >"$tmp/tmux-bad2.conf"
+    has_unguarded_catppuccin_run "$tmp/tmux-bad2.conf" \
+        || note "self-test: unguarded catppuccin run-shell was accepted"
+    printf '%s\n' '# run ~/.tmux/plugins/tmux/catppuccin.tmux' \
+        'if "test -f ~/.tmux/plugins/tmux/catppuccin.tmux" "run '\''~/.tmux/plugins/tmux/catppuccin.tmux'\''"' \
+        >"$tmp/tmux-good.conf"
+    ! has_unguarded_catppuccin_run "$tmp/tmux-good.conf" \
+        || note "self-test: guarded catppuccin run was rejected"
 
     rm -rf "$tmp"
 }
