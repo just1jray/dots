@@ -63,19 +63,30 @@ jobs:
         run: /bin/bash tests/update-regression.sh
 
       # The script skips itself when zsh is missing, and the Ubuntu runner has none.
-      # GitHub's ubuntu image leaves some zsh fpath dirs group-writable. Without a
-      # TTY, compinit's insecure-dir prompt aborts and unfunctions compdef, so the
-      # offline-Zinit fallback cases fail with COMPDEF=0. A clean ubuntu:24.04
-      # container does not hit this. Drop group/other write bits before the tests.
+      # After zsh is installed, GitHub's ubuntu-latest image can leave fpath
+      # entries that compaudit rejects (group-writable dirs, or completion
+      # files owned by another user). A clean ubuntu:24.04 container does not.
+      # Without a TTY, compinit then aborts and unfunctions compdef, so the
+      # offline-Zinit cases fail with COMPDEF=0. Fix whatever compaudit reports.
       - name: Install zsh
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y zsh
-          sudo chmod -R go-w \
-            /usr/local/share/zsh \
-            /usr/share/zsh/vendor-functions \
-            /usr/share/zsh/vendor-completions \
-            2>/dev/null || true
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y zsh
+          echo "compaudit before fix:"
+          zsh -f -c 'autoload -Uz compaudit; compaudit' || true
+          echo "vendor-completions:"
+          ls -la /usr/share/zsh/vendor-completions || true
+          echo "site-functions:"
+          ls -la /usr/local/share/zsh/site-functions || true
+          mapfile -t insecure < <(zsh -f -c 'autoload -Uz compaudit; compaudit' 2>/dev/null | grep -E '^/' || true)
+          for path in "${insecure[@]}"; do
+            sudo chown root:root -- "$path"
+            sudo chmod go-w -- "$path"
+          done
+          echo "compaudit after fix:"
+          zsh -f -c 'autoload -Uz compaudit; compaudit'
 
       - name: zshrc regression tests
         run: /bin/bash tests/zshrc-regression.sh
