@@ -165,7 +165,6 @@ else
     zstyle ':completion:*' menu select
 fi
 
-# ZSH Plugins
 if (( _dots_zinit_loaded )); then
     # Load fast-syntax-highlighting synchronously to avoid prompt issues
     zinit light zdharma-continuum/fast-syntax-highlighting
@@ -191,7 +190,6 @@ if command -v zoxide &> /dev/null && ! typeset -f __zoxide_z &> /dev/null; then
     unset _zoxide_init
 fi
 
-# Add in snippets
 if (( _dots_zinit_loaded )); then
     zinit snippet OMZP::sudo
     zinit snippet OMZP::command-not-found

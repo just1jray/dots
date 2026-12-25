@@ -125,13 +125,11 @@ if [[ "$OSTYPE" == darwin* ]]; then
     manx() { open "x-man-page://$*"; }
 
     power() {
-        # Get connected charger info
         local power_info power_adapter wattage
         power_info=$(system_profiler SPPowerDataType) || return
         power_adapter=$(printf '%s\n' "$power_info" | awk '/Power Adapter/ {print $2}')
         wattage=$(printf '%s\n' "$power_info" | awk '/Wattage/ {print $3}')
 
-        # Show charger info if connected
         if [[ -z "$power_adapter" && -z "$wattage" ]]; then
             printf '%s\n' "No power adapter connected."
         else

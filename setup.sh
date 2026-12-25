@@ -245,7 +245,6 @@ configure_noninteractive_git() {
     fi
 }
 
-# Check for required commands
 check_requirements() {
     log_info "Checking requirements..."
 
