@@ -1430,12 +1430,19 @@ test_real_files_and_directories_are_backed_up_intact() {
 # setup runs in that window: mv saves just after the backup, ln just before
 # the link itself.
 check_late_save_is_kept() {
-    local tool=$1
+    local tool=$1 first_zshrc_backup
     new_case "late-save-$tool"
     fake_minimal_commands
     mkdir -p "$HOME/.config/ghostty"
     printf 'old zshrc\n' >"$HOME/.zshrc"
     printf 'old config\n' >"$HOME/.config/ghostty/config"
+    # Advance one second per call so the rerun does not collide with the first
+    # backup name. #85 covers same-second collisions; merge that first.
+    : >"$CASE_ROOT/date.count"
+    write_fake date \
+        "n=\$(wc -l <\"$CASE_ROOT/date.count\")" \
+        "printf 'x\\n' >>\"$CASE_ROOT/date.count\"" \
+        'printf "2026-01-02_03-04-%02d\n" "$n"'
     export REAL_TOOL="$TOOLS_BIN/$tool"
     write_fake "$tool" \
         'save() {' \
@@ -1456,6 +1463,7 @@ check_late_save_is_kept() {
     [ ! -L "$HOME/.zshrc" ] || fail "$tool: the new file must not be replaced by a link"
     assert_eq "new zshrc" "$(cat "$HOME/.zshrc")" "$tool: the new file should be kept"
     assert_eq "old zshrc" "$(cat "$HOME"/.zshrc.old_*)" "$tool: the backup should be kept"
+    first_zshrc_backup=$(printf '%s\n' "$HOME"/.zshrc.old_*)
     assert_eq "config" "$(ls -A "$HOME/.config/ghostty")" \
         "$tool: the new directory should hold only what the app wrote"
     assert_eq "new config" "$(cat "$HOME/.config/ghostty/config")" \
@@ -1472,11 +1480,37 @@ check_late_save_is_kept() {
     run_setup --profile minimal --skip-plugins
     assert_eq "0" "$SETUP_STATUS" "$tool: a rerun should succeed"
     assert_eq "$REPO_ROOT/zsh/zshrc" "$(readlink "$HOME/.zshrc")" "$tool: a rerun should link"
+    assert_eq "old zshrc" "$(cat "$first_zshrc_backup")" \
+        "$tool: the first backup must still exist after a rerun"
 }
 
 test_file_saved_after_backup_is_kept() {
     check_late_save_is_kept mv
     check_late_save_is_kept ln
+}
+
+# After ln creates a symlink, a regular file can replace it before the
+# broken-link cleanup. The [ -L ] guard must keep that file.
+test_file_during_broken_link_cleanup_is_kept() {
+    new_case broken-link-cleanup-file
+    fake_minimal_commands
+    export REAL_TOOL="$TOOLS_BIN/ln"
+    write_fake ln \
+        '"$REAL_TOOL" "$@" || exit' \
+        'case " $* " in' \
+        '    *" $HOME/.zshrc "*)' \
+        '        rm -f "$HOME/.zshrc"' \
+        '        printf "saved during cleanup\n" >"$HOME/.zshrc" ;;' \
+        'esac'
+
+    run_setup --profile minimal --skip-plugins
+
+    assert_eq "1" "$SETUP_STATUS" "a file in the broken-link path must fail setup"
+    [ ! -L "$HOME/.zshrc" ] || fail "the destination must stay a regular file"
+    assert_eq "saved during cleanup" "$(cat "$HOME/.zshrc")" \
+        "broken-link cleanup must not remove a regular file"
+    assert_contains "Symlink created but target is broken: $HOME/.zshrc" "$OUTPUT" \
+        "the broken-link path should be reported"
 }
 
 test_setup_dry_run_leaves_home_identical() {
@@ -1644,6 +1678,7 @@ tests=(
     test_managed_symlink_from_old_checkout_is_replaced
     test_real_files_and_directories_are_backed_up_intact
     test_file_saved_after_backup_is_kept
+    test_file_during_broken_link_cleanup_is_kept
     test_setup_dry_run_leaves_home_identical
     test_gitconfig_local_survives_a_rerun
     test_gitconfig_local_copy_failure_is_reported
