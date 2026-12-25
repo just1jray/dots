@@ -178,9 +178,21 @@ if [[ -n "$cwd" ]]; then
                 fi
             fi
 
-            printf '%s\n' "1|${branch_val}|${sync_val}|${remote_val}" > "$GIT_CACHE_FILE"
+            git_cache_tmp=$(mktemp "${GIT_CACHE_FILE}.XXXXXX" 2>/dev/null) && {
+                if printf '%s\n' "1|${branch_val}|${sync_val}|${remote_val}" > "$git_cache_tmp"; then
+                    mv -f "$git_cache_tmp" "$GIT_CACHE_FILE" || rm -f "$git_cache_tmp"
+                else
+                    rm -f "$git_cache_tmp"
+                fi
+            }
         else
-            printf '%s\n' "0|||" > "$GIT_CACHE_FILE"
+            git_cache_tmp=$(mktemp "${GIT_CACHE_FILE}.XXXXXX" 2>/dev/null) && {
+                if printf '%s\n' "0|||" > "$git_cache_tmp"; then
+                    mv -f "$git_cache_tmp" "$GIT_CACHE_FILE" || rm -f "$git_cache_tmp"
+                else
+                    rm -f "$git_cache_tmp"
+                fi
+            }
         fi
     fi
 
@@ -193,8 +205,8 @@ if [[ -n "$cwd" ]]; then
 fi
 
 # Context window size and pre-calculated percentage (v2.1.50+: includes system prompt/tools/memory)
-# Ensure max_context is numeric
-[[ "$max_context" =~ ^[0-9]+$ ]] || max_context=200000
+# Ensure max_context is a positive integer (avoid division by zero)
+[[ "$max_context" =~ ^[0-9]+$ && "$max_context" -gt 0 ]] || max_context=200000
 if [[ "$max_context" -ge 1000000 && $((max_context % 1000000)) -eq 0 ]]; then
     max_display="$((max_context / 1000000))M"
 else
@@ -295,10 +307,21 @@ build_usage_bar() {
 }
 
 format_reset_time() {
-    local iso="$1" style="$2" stripped epoch out
+    local iso="$1" style="$2" bsd_iso epoch out
     [[ -z "$iso" || "$iso" == "null" ]] && return
-    stripped="${iso%%.*}"; stripped="${stripped%%Z}"
-    epoch=$(TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%S" "$stripped" +%s 2>/dev/null || date -d "$iso" +%s 2>/dev/null || true)
+    # BSD date -f needs %z without a colon (+0000, not +00:00 or Z) and no fractional seconds.
+    bsd_iso=$(printf '%s\n' "$iso" | sed -E \
+        -e 's/\.[0-9]+//' \
+        -e 's/Z$/+0000/' \
+        -e 's/([+-][0-9]{2}):([0-9]{2})$/\1\2/')
+    case "$bsd_iso" in
+        *[+-][0-9][0-9][0-9][0-9])
+            epoch=$(date -j -f "%Y-%m-%dT%H:%M:%S%z" "$bsd_iso" +%s 2>/dev/null || date -d "$iso" +%s 2>/dev/null || true)
+            ;;
+        *)
+            epoch=$(TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%S" "$bsd_iso" +%s 2>/dev/null || date -d "$iso" +%s 2>/dev/null || true)
+            ;;
+    esac
     [[ -z "$epoch" ]] && return
     # Test each date on its own: at the end of a pipeline its failure is lost.
     if [[ "$style" == "time" ]]; then
@@ -350,8 +373,13 @@ usage_line=$(
                 'select(type == "object") | . + {_subscription_type: $sub}' 2>/dev/null || true)
             if [[ -n "$cached" ]]; then
                 usage_data="$cached"
-                cache_tmp=$(mktemp "${usage_cache_file}.XXXXXX" 2>/dev/null) &&
-                    printf '%s\n' "$cached" > "$cache_tmp" && mv -f "$cache_tmp" "$usage_cache_file"
+                cache_tmp=$(mktemp "${usage_cache_file}.XXXXXX" 2>/dev/null) && {
+                    if printf '%s\n' "$cached" > "$cache_tmp"; then
+                        mv -f "$cache_tmp" "$usage_cache_file" || rm -f "$cache_tmp"
+                    else
+                        rm -f "$cache_tmp"
+                    fi
+                }
             fi
         fi
         [[ -z "$usage_data" && -f "$usage_cache_file" ]] && usage_data=$(cat "$usage_cache_file" 2>/dev/null || true)
@@ -454,4 +482,6 @@ line2="🧿 ${C_ACCENT}${model}${C_GRAY} / ${ctx}${C_RESET}"
 
 printf '%b\n' "$line1"
 printf '%b\n' "$line2"
-[[ -n "$usage_line" ]] && printf '%b\n' "$usage_line"
+if [[ -n "$usage_line" ]]; then
+    printf '%b\n' "$usage_line"
+fi

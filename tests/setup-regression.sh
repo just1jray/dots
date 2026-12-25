@@ -1412,6 +1412,41 @@ test_status_line_reset_times() {
     run_status_line
     assert_contains "3:00pm" "$OUTPUT" "GNU date should give the five-hour reset time"
     assert_contains " 1-5" "$OUTPUT" "GNU date should give the weekly reset date"
+
+    # Explicit timezone offsets (+00:00 without fractional seconds, and -05:00 with them)
+    # must parse under BSD date (-j -f) too, not only GNU date (-d).
+    new_case status-line-bsd-offsets
+    write_fake date \
+        'case "$*" in' \
+        '    -d*) echo "date: illegal option -- d" >&2; exit 1 ;;' \
+        '    "-j -f %Y-%m-%dT%H:%M:%S%z 2026-01-02T10:00:00-0500 +%s") echo 1767366000 ;;' \
+        '    "-j -f %Y-%m-%dT%H:%M:%S%z 2026-01-05T08:00:00+0000 +%s") echo 1767600000 ;;' \
+        '    "-j -f "*) exit 1 ;;' \
+        '    "-j -r 1767366000 +%l:%M%p") echo " 3:00PM" ;;' \
+        '    "-j -r 1767600000 +%m-%e") echo "01- 5" ;;' \
+        "    *) exec '$host_date' \"\$@\" ;;" \
+        'esac'
+    mkdir -p "$CASE_ROOT/tmp"
+    printf '%s\n' '{"_subscription_type":"max",
+      "five_hour":{"utilization":10,"resets_at":"2026-01-02T10:00:00.456-05:00"},
+      "seven_day":{"utilization":20,"resets_at":"2026-01-05T08:00:00+00:00"}}' \
+        >"$CASE_ROOT/tmp/claude-statusline-usage.json"
+    printf '{"cwd":"/"}' | TZ=UTC TMPDIR="$CASE_ROOT/tmp" \
+        "$BASH" "$REPO_ROOT/claude/scripts/context-bar.sh" >"$OUTPUT" 2>/dev/null
+    assert_contains "3:00pm" "$OUTPUT" "BSD date should preserve -05:00 offset with fractional seconds"
+    assert_contains " 1-5" "$OUTPUT" "BSD date should parse +00:00 offset without fractional seconds"
+}
+
+test_status_line_handles_zero_context_window() {
+    new_case status-line-zero-ctx
+    mkdir -p "$CASE_ROOT/tmp"
+    local rc=0
+    printf '{"cwd":"/","context_window":{"context_window_size":0,"total_input_tokens":1000}}' \
+        | TMPDIR="$CASE_ROOT/tmp" "$BASH" "$REPO_ROOT/claude/scripts/context-bar.sh" --cursor \
+        >"$OUTPUT" 2>&1 || rc=$?
+    assert_eq "0" "$rc" "zero context_window_size must not crash with division by zero"
+    assert_not_contains "division by 0" "$OUTPUT" "zero context_window_size must not emit arithmetic error"
+    assert_contains "200k" "$OUTPUT" "zero context_window_size should fall back to 200k"
 }
 
 tests=(
@@ -1467,6 +1502,7 @@ tests=(
     test_missing_jq_is_a_failure_for_ai
     test_font_failures_are_reported_but_not_fatal
     test_status_line_reset_times
+    test_status_line_handles_zero_context_window
     test_present_packages_skip_apt
     test_old_nvim_is_flagged
     test_claude_hook_merge_is_idempotent
