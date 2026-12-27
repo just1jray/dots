@@ -53,7 +53,11 @@ deny() {
 #
 # scan_text, parse, and the helpers below share variables through bash's
 # dynamic scope: SRC, POS, and REST belong to scan_text; words, word, in_word,
-# skip_word, heredocs, and shell_seen to the innermost parse.
+# skip_word, heredocs, and pipe_chain to the innermost parse. Each heredoc
+# entry records whether to scan its body: the declarer is a shell
+# (bash <<EOF; true), or a later pipeline stage is a shell that receives the
+# heredoc through a pipe (cat <<EOF | sh). A later cat <<EOF does not inherit
+# a prior bash -c on the same line.
 
 # Bytes, not characters: indexing a long string is much faster this way.
 LC_ALL=C
@@ -125,6 +129,27 @@ skip_wrapper_options() {
     fi
 }
 
+# True when words name a shell that would run a heredoc as its script
+# (bash <<EOF, bash -s <<EOF, …), after skipping assignments and wrappers.
+command_is_shell() {
+    local i=0 n=${#words[@]} name word
+    while [[ $i -lt $n ]]; do
+        word=${words[$i]}
+        name=${word##*/}
+        i=$((i + 1))
+        case "$name" in
+            if | then | elif | else | while | until | do | coproc | '{' | '!') ;;
+            function) i=$((i + 1)) ;;
+            env | command | exec | nohup | sudo | time | nice | timeout | xargs)
+                skip_wrapper_options "$name"
+                ;;
+            sh | bash | zsh | dash | ksh) return 0 ;;
+            *) [[ "$word" =~ ^[A-Za-z_][A-Za-z0-9_]*\+?= ]] || return 1 ;;
+        esac
+    done
+    return 1
+}
+
 # Checks the simple command in words.
 check_command() {
     local i=0 n=${#words[@]} name word
@@ -145,7 +170,6 @@ check_command() {
                 return 0
                 ;;
             sh | bash | zsh | dash | ksh)
-                shell_seen=1
                 while [[ $i -lt $n ]] && [[ ! "${words[$i]}" =~ ^-[a-zA-Z]*c ]]; do
                     i=$((i + 1))
                 done
@@ -193,15 +217,39 @@ end_word() {
 }
 
 end_command() {
+    local i entry scan=0
     end_word
     skip_word=0
     if [[ ${#words[@]} -gt 0 ]]; then
+        if command_is_shell; then
+            scan=1
+            # cat <<EOF | sh: the shell reads earlier stdout, which may be a
+            # heredoc body. Upgrade every heredoc still open in this pipeline.
+            if [[ $pipe_chain -eq 1 ]] && [[ ${#heredocs[@]} -gt 0 ]]; then
+                for i in "${!heredocs[@]}"; do
+                    entry=${heredocs[$i]}
+                    case "$entry" in
+                        '?'* | 0*) heredocs[$i]="1${entry:1}" ;;
+                    esac
+                done
+            fi
+        fi
         check_command
+    fi
+    # Tag heredocs declared by this command only. A later | cat or ; true must
+    # not clear that tag, and a later cat <<EOF must not inherit a prior bash -c.
+    if [[ ${#heredocs[@]} -gt 0 ]]; then
+        for i in "${!heredocs[@]}"; do
+            entry=${heredocs[$i]}
+            [[ "$entry" == '?'* ]] || continue
+            heredocs[$i]="$scan${entry:1}"
+        done
     fi
     words=()
 }
 
 # POS is just past `<<`. Queues the delimiter; the body starts on the next line.
+# Entries start with "?" until end_command records whether the declarer is a shell.
 read_heredoc_start() {
     local strip="" delim="" c
     if [[ "${SRC:$POS:1}" == - ]]; then
@@ -220,15 +268,17 @@ read_heredoc_start() {
         esac
         POS=$((POS + 1))
     done
-    heredocs+=("$strip$delim")
+    heredocs+=("?$strip$delim")
 }
 
 # POS is at the first line after a command with heredocs. Moves past the
-# bodies, scanning them only if that line ran a shell.
+# bodies, scanning them only when their scan flag is 1.
 read_heredoc_bodies() {
-    local entry delim line rest body
+    local entry scan meta delim line rest body
     for entry in ${heredocs[@]+"${heredocs[@]}"}; do
-        delim=${entry#-}
+        scan=${entry:0:1}
+        meta=${entry:1}
+        delim=${meta#-}
         body=""
         while fill && [[ $POS -lt ${#SRC} ]]; do
             line=""
@@ -242,7 +292,7 @@ read_heredoc_bodies() {
                     break
                 fi
             done
-            if [[ "$entry" == -* ]]; then
+            if [[ "$meta" == -* ]]; then
                 while [[ "$line" == $'\t'* ]]; do
                     line=${line#?}
                 done
@@ -250,18 +300,17 @@ read_heredoc_bodies() {
             [[ "$line" != "$delim" ]] || break
             body+=$line$'\n'
         done
-        if [[ $shell_seen -eq 1 ]]; then
+        if [[ "$scan" == 1 ]]; then
             scan_text "$body"
         fi
     done
     heredocs=()
-    shell_seen=0
 }
 
 # Reads commands from SRC at POS, up to the unquoted $1 (")", "`", or nothing
 # for the end of SRC), and checks each one.
 parse() {
-    local close=$1 c next word="" in_word=0 skip_word=0 quoted=0 shell_seen=0
+    local close=$1 c next word="" in_word=0 skip_word=0 quoted=0 pipe_chain=0
     local words=() heredocs=()
 
     while fill && [[ $POS -lt ${#SRC} ]]; do
@@ -323,6 +372,7 @@ parse() {
             ' ' | $'\t') end_word ;;
             $'\n')
                 end_command
+                pipe_chain=0
                 read_heredoc_bodies
                 ;;
             '#')
@@ -347,16 +397,32 @@ parse() {
                     [[ "${SRC:$POS:1}" != ">" ]] || POS=$((POS + 1))
                 else
                     end_command
+                    pipe_chain=0
                 fi
                 ;;
-            ';' | '|') end_command ;;
+            ';')
+                end_command
+                pipe_chain=0
+                ;;
+            '|')
+                if [[ "$next" == "|" ]]; then
+                    end_command
+                    POS=$((POS + 1))
+                    pipe_chain=0
+                else
+                    end_command
+                    pipe_chain=1
+                fi
+                ;;
             '(')
                 end_command
+                pipe_chain=0
                 parse ")"
                 ;;
             ')')
                 # Without an open "(", this ends a case pattern.
                 end_command
+                pipe_chain=0
                 [[ "$close" != ")" ]] || break
                 ;;
             *)

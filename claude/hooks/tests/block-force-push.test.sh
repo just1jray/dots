@@ -139,6 +139,13 @@ run allow "git commit -m 'docs: explain (git push -f)'"
 run allow $'git commit -m "subject\n\ngit push --force is blocked"'
 run allow $'git commit -m "$(cat <<\'EOF\'\nsubject\n\ngit push --force isn\'t allowed\nEOF\n)"'
 run allow $'cat > notes.md <<EOF\ngit push --force\nEOF'
+run allow $'bash -c \'git status\'; cat > notes.md <<EOF\ngit push --force\nEOF'
+# A heredoc on a shell is the script, even when ; | && or & follow on the line.
+run deny $'bash <<EOF; true\ngit push --force\nEOF'
+run deny $'bash <<EOF | cat\ngit push --force\nEOF'
+run deny $'bash <<EOF && echo done\ngit push --force\nEOF'
+run deny $'sh <<EOF & echo done\ngit push --force\nEOF'
+run deny $'bash -s <<EOF; git status\ngit push --force\nEOF'
 run allow 'echo hi # git push -f'
 run allow 'git push # -f'
 run allow 'grep -r "git push -f" .'

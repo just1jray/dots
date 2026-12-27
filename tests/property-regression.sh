@@ -201,15 +201,16 @@ wrap_command() {
         4) CMD="while $x${end}do break; done" ;;
         5) CMD="for b in a b; do $x${end}done" ;;
         6) CMD="{ $x$end}" ;;
-        7) CMD="($x$NL)" ;;
+        7) CMD="( $x$NL)" ;;
         8) CMD="f() { $x$end}; f" ;;
         9) CMD="function f { $x$end}; f" ;;
         10) CMD="case a in (a) $x$NL;; esac" ;;
         11) CMD="bash -c $Q" ;;
         12) CMD="sh -eo pipefail -c $Q" ;;
         13) CMD="eval $Q" ;;
-        14) CMD="echo \"\$($x$NL)\"" ;;
-        15) CMD="cat <($x$NL)" ;;
+        # A space after $( or <( keeps a nested ( from becoming arithmetic.
+        14) CMD="echo \"\$( $x$NL)\"" ;;
+        15) CMD="cat <( $x$NL)" ;;
         16) CMD="bash <<'EOF$1'$NL$x${NL}EOF$1" ;;
         17) CMD="cat <<'EOF$1' | sh$NL$x${NL}EOF$1" ;;
         18) CMD="{ $x$end} | cat" ;;
@@ -284,7 +285,11 @@ fake_push_tools() {
         '        -*f*) kind=forced ;;' \
         '    esac' \
         'done' \
-        'echo "$kind" >>"$PUSH_LOG"'
+        'echo "$kind" >>"$PUSH_LOG"' \
+        'if [ -n "${PUSH_GATE:-}" ]; then echo x >"$PUSH_GATE"; fi'
+    # PUSH_GATE tells the oracle the push finished. A process substitution that
+    # redirects stdout closes its pipe early, so wait in the parent can return
+    # before this process has written the log.
     write_fake sudo 'shift 2; exec "$@"'
     write_fake timeout 'case "$1" in -s) shift 3 ;; *) shift 2 ;; esac; exec "$@"'
     # bash 3.2 runs this instead of the keyword in some places. No exec, since
@@ -299,7 +304,6 @@ fake_push_tools() {
 property_push_hook_agrees_with_shell() {
     local i forced kind want box="$TEST_ROOT/box"
     fake_push_tools
-    export PUSH_LOG="$TEST_ROOT/push.log"
     for ((i = 0; i < CASES * 2; i++)); do
         forced=$((i % 2))
         gen_command_line "$forced"
@@ -313,11 +317,31 @@ property_push_hook_agrees_with_shell() {
         rm -rf "$box"
         mkdir "$box"
         printf ':\n' >"$box/push.sh"
+        # One log and gate per case so a late process substitution cannot
+        # write into the next case. A stdout redirect inside <(...) closes
+        # the process-sub pipe before git finishes; wait alone is not enough,
+        # so the fake signals PUSH_GATE when the push has been logged.
+        PUSH_LOG="$TEST_ROOT/push-$i.log"
+        PUSH_GATE="$TEST_ROOT/gate-$i"
+        export PUSH_LOG PUSH_GATE
         : >"$PUSH_LOG"
+        mkfifo "$PUSH_GATE"
+        # Open the gate before starting so the fake's write does not block.
+        exec 3<>"$PUSH_GATE"
+        {
+            printf '%s\n' "$CMD"
+            printf 'wait\n'
+        } >"$TEST_ROOT/run-$i.sh"
         (
             cd "$box"
-            PATH="$FAKE_BIN:$TOOLS_BIN" HOME="$box" "$BASH" -c "$CMD"
-        ) >"$TEST_ROOT/run.out" 2>&1 </dev/null || true
+            PATH="$FAKE_BIN:$TOOLS_BIN" HOME="$box" "$BASH" "$TEST_ROOT/run-$i.sh"
+        ) >"$TEST_ROOT/run.out" 2>&1 </dev/null &
+        wait $! || true
+        # Block until the push has logged, or briefly if it never runs.
+        read -t 2 -u 3 _ || true
+        exec 3<&-
+        exec 3>&-
+        rm -f "$PUSH_GATE"
         grep -qx "$kind" "$PUSH_LOG" \
             || fail "case $i: a shell should make a $kind push: $CMD$NL$(cat "$TEST_ROOT/run.out")"
         if [[ "$forced" -eq 0 ]] && grep -qx forced "$PUSH_LOG"; then
