@@ -230,12 +230,10 @@ track_pipe_compounds() {
     local i=0 n=${#words[@]} kw
     while [[ $i -lt $n ]]; do
         kw=${words[$i]}
-        # Only the command-position word can open/close a compound. A quoted
-        # word is data even when it spells fi/done/esac.
-        if [[ $i -gt 0 ]]; then
-            return 0
-        fi
+        # Quoted text is data, even when it spells fi/done/esac. Keep scanning
+        # after then/else/do so nested `then if` / `do while` still push.
         if [[ ${word_quoted[$i]} -ne 0 ]]; then
+            i=$((i + 1))
             return 0
         fi
         if [[ $case_pattern -eq 1 ]]; then
@@ -633,11 +631,25 @@ strip_decoy_text() {
             continue
         fi
         if [[ "$c" == \' ]]; then
+            # Skip this single-quoted span and any '\'' concatenations that
+            # embed a literal quote inside what is still string data.
             i=$((i + 1))
-            while [[ $i -lt $n && "${s:i:1}" != \' ]]; do
+            while true; do
+                while [[ $i -lt $n && "${s:i:1}" != \' ]]; do
+                    i=$((i + 1))
+                done
+                [[ $i -lt $n ]] || break
                 i=$((i + 1))
+                # '\'' embeds a quote between concatenated single-quoted spans.
+                # Match a real backslash with $'\\' — '\\\\' is two chars and fails.
+                if [[ $i -lt $((n - 1)) && "${s:i:1}" == $'\\' && "${s:i+1:1}" == \' ]]; then
+                    i=$((i + 2))
+                    [[ $i -lt $n && "${s:i:1}" == \' ]] || break
+                    i=$((i + 1))
+                    continue
+                fi
+                break
             done
-            [[ $i -lt $n ]] && i=$((i + 1))
             continue
         fi
         if [[ "$c" == \" ]]; then
@@ -660,12 +672,44 @@ strip_decoy_text() {
     printf '%s' "$out"
 }
 
+# True when $1 is a redirect operator that takes a following word as its target.
+is_redirect_op() {
+    case "$1" in
+        '>' | '>>' | '<' | '<>' | '>&' | '&>' | '>|' | [0-9]'>' | [0-9]'>>' | [0-9]'<' | [0-9]'>&')
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+# True when $1 is a redirect with an attached target (>-f, 2>file, &>-, …).
+is_redirect_attached() {
+    is_redirect_op "$1" && return 1
+    # Longer operators first so >>file is not eaten by >*.
+    case "$1" in
+        [0-9]'>>'* | '>>'* | [0-9]'>&'* | '>&'* | '&>'* | '<>'* | '>|'?* | \
+        [0-9]'>'* | '>'* | [0-9]'<'* | '<'*)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
 # True when a rough word list looks like `git push` with a force flag.
-# Skips wrappers and git global options so `git stash push -f` does not match.
+# Skips wrappers, git global options, and redirect targets so
+# `git stash push -f` and `git push > -f` do not match.
 words_look_like_force_push() {
     local words=("$@") i=0 n=$# name word found=0
     while [[ $i -lt $n ]]; do
         word=${words[$i]}
+        if is_redirect_op "$word"; then
+            i=$((i + 2))
+            continue
+        fi
+        if is_redirect_attached "$word"; then
+            i=$((i + 1))
+            continue
+        fi
         name=${word##*/}
         i=$((i + 1))
         case "$name" in
@@ -675,8 +719,18 @@ words_look_like_force_push() {
         esac
     done
     [[ $found -eq 1 ]] || return 1
-    while [[ $i -lt $n ]] && [[ "${words[$i]}" == -* ]]; do
-        case "${words[$i]}" in
+    while [[ $i -lt $n ]]; do
+        word=${words[$i]}
+        if is_redirect_op "$word"; then
+            i=$((i + 2))
+            continue
+        fi
+        if is_redirect_attached "$word"; then
+            i=$((i + 1))
+            continue
+        fi
+        [[ "$word" == -* ]] || break
+        case "$word" in
             -C | -c | --git-dir | --work-tree | --namespace | --config-env) i=$((i + 2)) ;;
             *) i=$((i + 1)) ;;
         esac
@@ -684,6 +738,13 @@ words_look_like_force_push() {
     [[ $i -lt $n ]] && [[ "${words[$i]}" == push ]] || return 1
     for ((i = i + 1; i < n; i++)); do
         word=${words[$i]}
+        if is_redirect_op "$word"; then
+            i=$((i + 1))
+            continue
+        fi
+        if is_redirect_attached "$word"; then
+            continue
+        fi
         case "$word" in
             --force | --force=* | --force-with-lease* | --force-if-includes* | --mirror) return 0 ;;
             --*) ;;
@@ -761,12 +822,35 @@ strip_nested_heredocs() {
     printf '%s' "$out"
 }
 
+# Split $1 into rough simple commands on newlines, ;, &&, ||, |, and &.
+split_shell_commands() {
+    local s=$1 out="" c
+    local i=0 n=${#s}
+    while [[ $i -lt $n ]]; do
+        if [[ "${s:i:2}" == '&&' || "${s:i:2}" == '||' || "${s:i:2}" == '|&' ]]; then
+            out+=$'\n'
+            i=$((i + 2))
+            continue
+        fi
+        c=${s:i:1}
+        case "$c" in
+            \; | \| | \& | $'\n') out+=$'\n' ;;
+            *) out+=$c ;;
+        esac
+        i=$((i + 1))
+    done
+    printf '%s' "$out"
+}
+
 # True when $1 looks like it force-pushes after nested heredocs and decoys
 # are stripped. Nested bodies go first so quoted delimiters still parse.
+# Every simple command in the body is checked, so `echo ok; git push --force`
+# matches.
 looks_like_force_push() {
     local out line
     out=$(strip_nested_heredocs "$1")
     out=$(strip_decoy_text "$out")
+    out=$(split_shell_commands "$out")
     [[ "$out" == *push* ]] || return 1
     [[ "$out" == *git* ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do

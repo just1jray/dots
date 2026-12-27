@@ -182,9 +182,18 @@ run deny "cat <<EOF ${pipe_amp} case x in x) sh ;; esac"$'\ngit push --force\nEO
 run allow 'git push origin main'
 run allow 'git push -u origin feat'
 
+heredoc_bodies=(
+    $'git push --force'
+    $'echo ok; git push --force'
+    $'true && git push -f'
+)
+
 for op in '|' "$pipe_amp"; do
     for compound in \
         'if true; then if true; then :; fi; sh; fi' \
+        'if true; then if true; then :; else :; fi; sh; fi' \
+        'while true; do if true; then :; fi; sh; break; done' \
+        '{ if true; then :; fi; sh; }' \
         '{ :; sh; }' \
         'case x in (x) sh;; esac' \
         'if true; then ( : ); sh; fi' \
@@ -193,13 +202,16 @@ for op in '|' "$pipe_amp"; do
         "if true; then 'esac'; sh; fi" \
         "case x in x) 'fi'; sh;; esac"
     do
-        run deny "cat <<EOF $op $compound"$'\ngit push --force\nEOF'
+        for body in "${heredoc_bodies[@]}"; do
+            run deny "cat <<EOF $op $compound"$'\n'"$body"$'\nEOF'
+        done
     done
 done
 
 # A heredoc without a force-push, even when piped into a shell, still allows.
 run allow $'cat <<EOF | sh\nhello\nEOF'
 run allow "cat <<EOF ${pipe_amp} bash"$'\necho hi\nEOF'
+run allow $'cat <<EOF | sh\necho ok; echo hi\nEOF'
 
 # GEN is $2 wrapped in compound form $1.
 wrap_compound() {
@@ -217,10 +229,15 @@ wrap_compound() {
         case-keywords) GEN="case fi in fi|done|esac) :; $inner ;; esac" ;;
         # Nested ( … ) inside a compound must not clear the outer pipe.
         if-paren) GEN="if true; then ( : ); $inner; fi" ;;
+        # Nested compounds that start after then/else/do/{.
+        then-if) GEN="if true; then if true; then :; fi; $inner; fi" ;;
+        else-if) GEN="if false; then :; else if true; then :; fi; $inner; fi" ;;
+        do-if) GEN="while true; do if true; then :; fi; $inner; break; done" ;;
+        brace-if) GEN="{ if true; then :; fi; $inner; }" ;;
     esac
 }
 
-compound_forms=(if while until for case case-paren brace subshell quoted-fi case-keywords if-paren)
+compound_forms=(if while until for case case-paren brace subshell quoted-fi case-keywords if-paren then-if else-if do-if brace-if)
 piped_shells=(sh bash 'bash -s')
 generated=0
 
@@ -229,7 +246,7 @@ generated=0
 check_compound_chain() {
     local shell=$1 op=$2 placement=$3
     shift 3
-    local forms=("$@") n=$# j body
+    local forms=("$@") n=$# j body hbody
     if [[ $placement -eq 1 ]] && [[ $n -gt 1 ]]; then
         wrap_compound "${forms[$((n - 1))]}" ':'
         body="$GEN; $shell"
@@ -241,8 +258,10 @@ check_compound_chain() {
         wrap_compound "${forms[$j]}" "$body"
         body=$GEN
     done
+    # Rotate through bare force-push and force-push after another command.
+    hbody=${heredoc_bodies[$((generated % ${#heredoc_bodies[@]}))]}
     generated=$((generated + 1))
-    run deny "cat <<EOF $op $body"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op $body"$'\n'"$hbody"$'\nEOF'
 }
 
 # Depth 1: every form with every pipe and every shell.
