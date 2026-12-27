@@ -41,6 +41,15 @@ run() {
     check "$1" "$2" "$(verdict "$(bash_payload "$2")")"
 }
 
+# Run a copy of the hook that prints the version of the bash executing it.
+version_dir=$(mktemp -d)
+{
+    printf '%s\n' '#!/usr/bin/env bash' 'printf "hook BASH_VERSION=%s\n" "$BASH_VERSION" >&2'
+    tail -n +2 "$hook"
+} >"$version_dir/block-force-push.sh"
+printf '%s\n' "$("$bash_bin" "$version_dir/block-force-push.sh" </dev/null 2>&1)"
+rm -rf "$version_dir"
+
 run deny 'git push -f'
 run deny 'git push --force'
 run deny 'git push origin main --force'
@@ -170,6 +179,86 @@ run deny "cat <<EOF ${pipe_amp} while true; do sh; break; done"$'\ngit push --fo
 run deny "cat <<EOF ${pipe_amp} for x in a; do sh; done"$'\ngit push --force\nEOF'
 run deny "cat <<EOF ${pipe_amp} until false; do sh; break; done"$'\ngit push --force\nEOF'
 run deny "cat <<EOF ${pipe_amp} case x in x) sh ;; esac"$'\ngit push --force\nEOF'
+run allow 'git push origin main'
+run allow 'git push -u origin feat'
+
+for op in '|' "$pipe_amp"; do
+    for compound in 'if true; then if true; then :; fi; sh; fi' '{ :; sh; }' 'case x in (x) sh;; esac'; do
+        run deny "cat <<EOF $op $compound"$'\ngit push --force\nEOF'
+    done
+done
+
+# GEN is $2 wrapped in compound form $1.
+wrap_compound() {
+    local inner=$2
+    case "$1" in
+        if) GEN="if true; then :; $inner; fi" ;;
+        while) GEN="while true; do :; $inner; break; done" ;;
+        until) GEN="until false; do :; $inner; break; done" ;;
+        for) GEN="for x in a; do :; $inner; done" ;;
+        case) GEN="case x in x) :; $inner ;; esac" ;;
+        case-paren) GEN="case x in (x) :; $inner ;; esac" ;;
+        brace) GEN="{ :; $inner; }" ;;
+    esac
+}
+
+compound_forms=(if while until for case case-paren brace)
+piped_shells=(sh bash 'bash -s')
+generated=0
+
+# Builds a chain of the given forms around a shell, alternating between putting
+# the shell in the innermost block and putting it after that block closes.
+check_compound_chain() {
+    local shell=$1 op=$2 placement=$3
+    shift 3
+    local forms=("$@") n=$# j body
+    if [[ $placement -eq 1 ]] && [[ $n -gt 1 ]]; then
+        wrap_compound "${forms[$((n - 1))]}" ':'
+        body="$GEN; $shell"
+        n=$((n - 1))
+    else
+        body=$shell
+    fi
+    for ((j = n - 1; j >= 0; j--)); do
+        wrap_compound "${forms[$j]}" "$body"
+        body=$GEN
+    done
+    generated=$((generated + 1))
+    run deny "cat <<EOF $op $body"$'\ngit push --force\nEOF'
+}
+
+# Depth 1: every form with every pipe and every shell.
+for op in '|' "$pipe_amp"; do
+    for shell in "${piped_shells[@]}"; do
+        for outer in "${compound_forms[@]}"; do
+            check_compound_chain "$shell" "$op" 0 "$outer"
+        done
+    done
+done
+
+# Depths 2 and 3: every pair of outer and inner forms, with both pipes.
+# At depth 3 the middle form varies across the pairs.
+count=${#compound_forms[@]}
+for depth in 2 3; do
+    for op in '|' "$pipe_amp"; do
+        for ((a = 0; a < count; a++)); do
+            for ((b = 0; b < count; b++)); do
+                shell=${piped_shells[$(((a + b) % 3))]}
+                placement=$(((a + b) % 2))
+                if [[ $depth -eq 2 ]]; then
+                    check_compound_chain "$shell" "$op" "$placement" \
+                        "${compound_forms[$a]}" "${compound_forms[$b]}"
+                else
+                    check_compound_chain "$shell" "$op" "$placement" \
+                        "${compound_forms[$a]}" "${compound_forms[$(((a + 2 * b) % count))]}" \
+                        "${compound_forms[$b]}"
+                fi
+            done
+        done
+    done
+done
+printf 'generated %d piped compound cases\n' "$generated"
+
 run allow 'echo hi # git push -f'
 run allow 'git push # -f'
 run allow 'grep -r "git push -f" .'
