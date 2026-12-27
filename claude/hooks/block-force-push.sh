@@ -53,14 +53,16 @@ deny() {
 #
 # scan_text, parse, and the helpers below share variables through bash's
 # dynamic scope: SRC, POS, and REST belong to scan_text; words, word, in_word,
-# skip_word, heredocs, pipe_chain, pipe_stack, and case_pattern to the innermost
-# parse.
+# skip_word, word_quoted, heredocs, pipe_chain, pipe_stack, and case_pattern to
+# the innermost parse.
 # Each heredoc entry records whether to scan its body: the declarer is a shell
 # (bash <<EOF; true), or a later pipeline stage is a shell that receives the
 # heredoc through a pipe (cat <<EOF | sh, or cat <<EOF | if …; then sh; fi).
 # A later cat <<EOF does not inherit a prior bash -c on the same line.
 # pipe_stack records if/while/until/for/case and { opened while pipe_chain is
-# set, so separators inside the compound do not clear the pipe before it closes.
+# set, so separators and nested ( … ) inside the compound do not clear the pipe
+# before it closes. Quoted words never count as compound keywords.
+# backstop_heredoc_to_shell is a fail-closed backstop when parsing is unsure.
 
 # Bytes, not characters: indexing a long string is much faster this way.
 LC_ALL=C
@@ -214,17 +216,30 @@ end_word() {
         skip_word=0
     elif [[ $in_word -eq 1 ]]; then
         words+=("$word")
+        word_quoted+=("$quoted_word")
     fi
     word=""
     in_word=0
+    quoted_word=0
 }
 
 # Records compound commands at every position where a reserved word can start.
 # pipe_stack holds one letter per open compound: c for case, b for the others.
+# Only unquoted words in command position count as keywords.
 track_pipe_compounds() {
-    local kw
-    for kw in "${words[@]}"; do
+    local i=0 n=${#words[@]} kw
+    while [[ $i -lt $n ]]; do
+        kw=${words[$i]}
+        # Only the command-position word can open/close a compound. A quoted
+        # word is data even when it spells fi/done/esac.
+        if [[ $i -gt 0 ]]; then
+            return 0
+        fi
+        if [[ ${word_quoted[$i]} -ne 0 ]]; then
+            return 0
+        fi
         if [[ $case_pattern -eq 1 ]]; then
+            # Still reading a case pattern; only a real esac command closes it.
             [[ "$kw" == 'esac' ]] || return 0
         fi
         case "$kw" in
@@ -249,6 +264,7 @@ track_pipe_compounds() {
                 ;;
             *) return 0 ;;
         esac
+        i=$((i + 1))
     done
     return 0
 }
@@ -289,6 +305,7 @@ end_command() {
         done
     fi
     words=()
+    word_quoted=()
 }
 
 # POS is just past `<<`. Queues the delimiter; the body starts on the next line.
@@ -353,9 +370,9 @@ read_heredoc_bodies() {
 # Reads commands from SRC at POS, up to the unquoted $1 (")", "`", or nothing
 # for the end of SRC), and checks each one.
 parse() {
-    local close=$1 c next word="" in_word=0 skip_word=0 quoted=0 pipe_chain=0
-    local pipe_stack="" case_pattern=0
-    local words=() heredocs=()
+    local close=$1 c next word="" in_word=0 skip_word=0 quoted=0 quoted_word=0
+    local pipe_chain=0 pipe_stack="" case_pattern=0 saved_pipe
+    local words=() word_quoted=() heredocs=()
 
     while fill && [[ $POS -lt ${#SRC} ]]; do
         c=${SRC:$POS:1}
@@ -389,6 +406,7 @@ parse() {
         fi
         if [[ "$c" == '"' ]]; then
             quoted=$((1 - quoted))
+            quoted_word=1
             in_word=1
             continue
         fi
@@ -400,12 +418,14 @@ parse() {
 
         case "$c" in
             "'")
+                quoted_word=1
                 read_single_quoted
                 in_word=1
                 ;;
             '$')
                 # In $'...' a backslash can escape the closing quote.
                 if [[ "$next" == "'" ]]; then
+                    quoted_word=1
                     POS=$((POS + 1))
                     read_single_quoted escapes
                 elif [[ "$next" != '"' ]]; then
@@ -457,7 +477,11 @@ parse() {
                 [[ -n "$pipe_stack" ]] || pipe_chain=0
                 ;;
             '|')
-                if [[ "$next" == "|" ]]; then
+                if [[ $case_pattern -eq 1 ]]; then
+                    # fi|done|esac inside a case pattern is pattern text, not a pipe.
+                    word+='|'
+                    in_word=1
+                elif [[ "$next" == "|" ]]; then
                     end_command
                     POS=$((POS + 1))
                     [[ -n "$pipe_stack" ]] || pipe_chain=0
@@ -472,11 +496,14 @@ parse() {
                 ;;
             '(')
                 end_command
-                # The optional ( before a case pattern stays in this parse,
-                # so the arm still receives the pipe.
-                if [[ $pipe_chain -eq 0 ]] || [[ $case_pattern -eq 0 ]]; then
-                    pipe_chain=0
+                if [[ $case_pattern -eq 1 ]]; then
+                    # Optional ( before a case pattern stays in this parse.
+                    :
+                else
+                    # Nested subshell: parse it without dropping the outer pipe.
+                    saved_pipe=$pipe_chain
                     parse ")"
+                    pipe_chain=$saved_pipe
                 fi
                 ;;
             ')')
@@ -557,6 +584,329 @@ scan_text() {
     parse ""
 }
 
+# Drop quotes, $'…' (with escapes), <<< herestrings, and #-comments from $1
+# so decoys do not trip the fail-closed backstop.
+strip_decoy_text() {
+    local s=$1 out="" c q
+    local i=0 n=${#s}
+    while [[ $i -lt $n ]]; do
+        c=${s:i:1}
+        if [[ "$c" == '#' ]]; then
+            # Unquoted comment: rest of line is decoy.
+            while [[ $i -lt $n && "${s:i:1}" != $'\n' ]]; do
+                i=$((i + 1))
+            done
+            continue
+        fi
+        if [[ "${s:i:3}" == '<<<' ]]; then
+            i=$((i + 3))
+            while [[ $i -lt $n ]] && [[ "${s:i:1}" == [[:space:]] ]]; do
+                i=$((i + 1))
+            done
+            c=${s:i:1}
+            if [[ "$c" == \' || "$c" == \" ]]; then
+                q=$c
+                i=$((i + 1))
+                while [[ $i -lt $n && "${s:i:1}" != "$q" ]]; do
+                    i=$((i + 1))
+                done
+                [[ $i -lt $n ]] && i=$((i + 1))
+            else
+                while [[ $i -lt $n && "${s:i:1}" != [[:space:]\;\|\&] ]]; do
+                    i=$((i + 1))
+                done
+            fi
+            continue
+        fi
+        if [[ "$c" == \$ && "${s:i+1:1}" == \' ]]; then
+            i=$((i + 2))
+            while [[ $i -lt $n ]]; do
+                c=${s:i:1}
+                if [[ "$c" == \\ ]]; then
+                    i=$((i + 2))
+                    continue
+                fi
+                [[ "$c" == \' ]] && break
+                i=$((i + 1))
+            done
+            [[ $i -lt $n ]] && i=$((i + 1))
+            continue
+        fi
+        if [[ "$c" == \' ]]; then
+            i=$((i + 1))
+            while [[ $i -lt $n && "${s:i:1}" != \' ]]; do
+                i=$((i + 1))
+            done
+            [[ $i -lt $n ]] && i=$((i + 1))
+            continue
+        fi
+        if [[ "$c" == \" ]]; then
+            i=$((i + 1))
+            while [[ $i -lt $n ]]; do
+                c=${s:i:1}
+                if [[ "$c" == \\ ]]; then
+                    i=$((i + 2))
+                    continue
+                fi
+                [[ "$c" == \" ]] && break
+                i=$((i + 1))
+            done
+            [[ $i -lt $n ]] && i=$((i + 1))
+            continue
+        fi
+        out+=$c
+        i=$((i + 1))
+    done
+    printf '%s' "$out"
+}
+
+# True when a rough word list looks like `git push` with a force flag.
+# Skips wrappers and git global options so `git stash push -f` does not match.
+words_look_like_force_push() {
+    local words=("$@") i=0 n=$# name word found=0
+    while [[ $i -lt $n ]]; do
+        word=${words[$i]}
+        name=${word##*/}
+        i=$((i + 1))
+        case "$name" in
+            env | command | exec | nohup | sudo | time | nice | timeout | xargs) ;;
+            git) found=1; break ;;
+            *) [[ "$word" =~ ^[A-Za-z_][A-Za-z0-9_]*\+?= ]] || return 1 ;;
+        esac
+    done
+    [[ $found -eq 1 ]] || return 1
+    while [[ $i -lt $n ]] && [[ "${words[$i]}" == -* ]]; do
+        case "${words[$i]}" in
+            -C | -c | --git-dir | --work-tree | --namespace | --config-env) i=$((i + 2)) ;;
+            *) i=$((i + 1)) ;;
+        esac
+    done
+    [[ $i -lt $n ]] && [[ "${words[$i]}" == push ]] || return 1
+    for ((i = i + 1; i < n; i++)); do
+        word=${words[$i]}
+        case "$word" in
+            --force | --force=* | --force-with-lease* | --force-if-includes* | --mirror) return 0 ;;
+            --*) ;;
+            -*f*) return 0 ;;
+            +?*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# Remove nested heredoc bodies from $1 so `cat >f <<EOF` / `git push -f` / `EOF`
+# inside an outer script is not treated as a command the outer shell runs.
+strip_nested_heredocs() {
+    local s=$1 out="" c delim line rest strip
+    local pos=0 n=${#s}
+    while [[ $pos -lt $n ]]; do
+        if [[ "${s:pos:3}" == '<<<' ]]; then
+            out+=${s:pos:3}
+            pos=$((pos + 3))
+            continue
+        fi
+        if [[ "${s:pos:2}" == '<<' ]]; then
+            out+=${s:pos:2}
+            pos=$((pos + 2))
+            strip=
+            if [[ "${s:pos:1}" == '-' ]]; then
+                out+=-
+                strip=-
+                pos=$((pos + 1))
+            fi
+            while [[ $pos -lt $n ]] && [[ "${s:pos:1}" == [[:space:]] ]]; do
+                out+=${s:pos:1}
+                pos=$((pos + 1))
+            done
+            delim=
+            while [[ $pos -lt $n ]]; do
+                c=${s:pos:1}
+                case "$c" in
+                    [[:space:]\;\|\&\(\)\<\>]) break ;;
+                    \' | \") pos=$((pos + 1)); continue ;;
+                    *) delim+=$c; out+=$c; pos=$((pos + 1)) ;;
+                esac
+            done
+            # Keep the rest of the declaration line; drop the body.
+            while [[ $pos -lt $n ]] && [[ "${s:pos:1}" != $'\n' ]]; do
+                out+=${s:pos:1}
+                pos=$((pos + 1))
+            done
+            [[ $pos -lt $n ]] || break
+            out+=$'\n'
+            pos=$((pos + 1))
+            while [[ $pos -lt $n ]]; do
+                line=
+                while [[ $pos -lt $n ]] && [[ "${s:pos:1}" != $'\n' ]]; do
+                    line+=${s:pos:1}
+                    pos=$((pos + 1))
+                done
+                [[ $pos -lt $n ]] && pos=$((pos + 1))
+                rest=$line
+                if [[ -n "$strip" ]]; then
+                    while [[ "$rest" == $'\t'* ]]; do
+                        rest=${rest#?}
+                    done
+                fi
+                if [[ "$rest" == "$delim" ]]; then
+                    out+=$line$'\n'
+                    break
+                fi
+            done
+            continue
+        fi
+        out+=${s:pos:1}
+        pos=$((pos + 1))
+    done
+    printf '%s' "$out"
+}
+
+# True when $1 looks like it force-pushes after nested heredocs and decoys
+# are stripped. Nested bodies go first so quoted delimiters still parse.
+looks_like_force_push() {
+    local out line
+    out=$(strip_nested_heredocs "$1")
+    out=$(strip_decoy_text "$out")
+    [[ "$out" == *push* ]] || return 1
+    [[ "$out" == *git* ]] || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -n "$line" ]] || continue
+        # shellcheck disable=SC2086  # intentional word split for a rough scan
+        words_look_like_force_push $line && return 0
+    done <<< "$out"
+    return 1
+}
+
+# True when $1 is a shell binary name (basename already taken).
+looks_like_shell_name() {
+    case "$1" in
+        sh | bash | zsh | dash | ksh) return 0 ;;
+    esac
+    return 1
+}
+
+# True when rough tokens in $1 include a shell after optional command/env/exec.
+# -s counts only as a flag on a shell (bash -s), not timeout -s.
+tail_has_shell() {
+    local prev="" w name
+    for w in $1; do
+        w=${w%%[\;\&\|\(\)\<\>]*}
+        [[ -n "$w" ]] || continue
+        name=${w##*/}
+        if looks_like_shell_name "$name"; then
+            return 0
+        fi
+        if [[ "$name" =~ ^-[a-zA-Z]*s && -n "$prev" ]] && looks_like_shell_name "$prev"; then
+            return 0
+        fi
+        case "$name" in
+            command | env | exec | nohup | sudo | time | nice | timeout | xargs)
+                prev=
+                ;;
+            *) prev=$name ;;
+        esac
+    done
+    return 1
+}
+
+# Fail closed: if a heredoc body looks like a force push and a shell word
+# appears on the same declaration line after << (e.g. cat <<EOF | … sh), deny
+# even when the precise parse missed the pipe through a compound or quote edge
+# case. Heredocs inside quotes are ignored. Shells only on later lines are left
+# to the precise parser (writing a script file then running bash is not this
+# bypass).
+backstop_heredoc_to_shell() {
+    local text=$1
+    local pos=0 n=${#text} c q delim body rest line strip decl_tail
+    [[ "$text" == *'<<'* ]] || return 0
+    while [[ $pos -lt $n ]]; do
+        c=${text:pos:1}
+        # Skip quoted regions so eval '…<<…' and similar are not scanned.
+        if [[ "$c" == \$ && "${text:pos+1:1}" == \' ]]; then
+            pos=$((pos + 2))
+            while [[ $pos -lt $n ]]; do
+                c=${text:pos:1}
+                if [[ "$c" == \\ ]]; then
+                    pos=$((pos + 2))
+                    continue
+                fi
+                [[ "$c" == \' ]] && break
+                pos=$((pos + 1))
+            done
+            [[ $pos -lt $n ]] && pos=$((pos + 1))
+            continue
+        fi
+        if [[ "$c" == \' || "$c" == \" ]]; then
+            q=$c
+            pos=$((pos + 1))
+            while [[ $pos -lt $n ]]; do
+                c=${text:pos:1}
+                if [[ "$q" == \" && "$c" == \\ ]]; then
+                    pos=$((pos + 2))
+                    continue
+                fi
+                [[ "$c" == "$q" ]] && break
+                pos=$((pos + 1))
+            done
+            [[ $pos -lt $n ]] && pos=$((pos + 1))
+            continue
+        fi
+        if [[ "${text:pos:3}" == '<<<' ]]; then
+            pos=$((pos + 3))
+            continue
+        fi
+        if [[ "${text:pos:2}" == '<<' ]]; then
+            pos=$((pos + 2))
+            strip=
+            [[ "${text:pos:1}" != '-' ]] || { strip=-; pos=$((pos + 1)); }
+            while [[ $pos -lt $n ]] && [[ "${text:pos:1}" == [[:space:]] ]]; do
+                pos=$((pos + 1))
+            done
+            delim=
+            while [[ $pos -lt $n ]]; do
+                c=${text:pos:1}
+                case "$c" in
+                    [[:space:]\;\|\&\(\)\<\>]) break ;;
+                    \' | \") pos=$((pos + 1)); continue ;;
+                    *) delim+=$c; pos=$((pos + 1)) ;;
+                esac
+            done
+            [[ -n "$delim" ]] || continue
+            # Remainder of the declaration line (e.g. `| sh` after <<EOF).
+            decl_tail=
+            while [[ $pos -lt $n ]] && [[ "${text:pos:1}" != $'\n' ]]; do
+                decl_tail+=${text:pos:1}
+                pos=$((pos + 1))
+            done
+            [[ $pos -lt $n ]] || break
+            pos=$((pos + 1))
+            body=
+            while [[ $pos -lt $n ]]; do
+                line=
+                while [[ $pos -lt $n ]] && [[ "${text:pos:1}" != $'\n' ]]; do
+                    line+=${text:pos:1}
+                    pos=$((pos + 1))
+                done
+                [[ $pos -lt $n ]] && pos=$((pos + 1))
+                rest=$line
+                if [[ -n "$strip" ]]; then
+                    while [[ "$rest" == $'\t'* ]]; do
+                        rest=${rest#?}
+                    done
+                fi
+                [[ "$rest" != "$delim" ]] || break
+                body+=$line$'\n'
+            done
+            if looks_like_force_push "$body" && tail_has_shell "$decl_tail"; then
+                deny "heredoc-to-shell" "$text"
+            fi
+            continue
+        fi
+        pos=$((pos + 1))
+    done
+}
+
 scan_text "$cmd"
+backstop_heredoc_to_shell "$cmd"
 
 exit 0

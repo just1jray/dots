@@ -183,10 +183,23 @@ run allow 'git push origin main'
 run allow 'git push -u origin feat'
 
 for op in '|' "$pipe_amp"; do
-    for compound in 'if true; then if true; then :; fi; sh; fi' '{ :; sh; }' 'case x in (x) sh;; esac'; do
+    for compound in \
+        'if true; then if true; then :; fi; sh; fi' \
+        '{ :; sh; }' \
+        'case x in (x) sh;; esac' \
+        'if true; then ( : ); sh; fi' \
+        'case fi in fi|done|esac) sh;; esac' \
+        "if true; then 'fi'; sh; fi" \
+        "if true; then 'esac'; sh; fi" \
+        "case x in x) 'fi'; sh;; esac"
+    do
         run deny "cat <<EOF $op $compound"$'\ngit push --force\nEOF'
     done
 done
+
+# A heredoc without a force-push, even when piped into a shell, still allows.
+run allow $'cat <<EOF | sh\nhello\nEOF'
+run allow "cat <<EOF ${pipe_amp} bash"$'\necho hi\nEOF'
 
 # GEN is $2 wrapped in compound form $1.
 wrap_compound() {
@@ -199,10 +212,15 @@ wrap_compound() {
         case) GEN="case x in x) :; $inner ;; esac" ;;
         case-paren) GEN="case x in (x) :; $inner ;; esac" ;;
         brace) GEN="{ :; $inner; }" ;;
+        subshell) GEN="( :; $inner )" ;;
+        quoted-fi) GEN="if true; then 'fi'; $inner; fi" ;;
+        case-keywords) GEN="case fi in fi|done|esac) :; $inner ;; esac" ;;
+        # Nested ( … ) inside a compound must not clear the outer pipe.
+        if-paren) GEN="if true; then ( : ); $inner; fi" ;;
     esac
 }
 
-compound_forms=(if while until for case case-paren brace)
+compound_forms=(if while until for case case-paren brace subshell quoted-fi case-keywords if-paren)
 piped_shells=(sh bash 'bash -s')
 generated=0
 
