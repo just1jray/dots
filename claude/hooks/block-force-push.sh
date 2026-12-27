@@ -223,6 +223,36 @@ end_word() {
     quoted_word=0
 }
 
+# Counts open compounds for shell_seen reset (no case_pattern side effects).
+# pipe_stack is only for pipe_chain; shell_depth covers { bash; } <<EOF.
+track_shell_compounds() {
+    local i=0 n=${#words[@]} kw
+    while [[ $i -lt $n ]]; do
+        kw=${words[$i]}
+        if [[ ${word_quoted[$i]} -ne 0 ]]; then
+            return 0
+        fi
+        case "$kw" in
+            then | elif | else | do | '!' | time) ;;
+            if | while | until | for | select | '{')
+                shell_depth=$((shell_depth + 1))
+                ;;
+            case)
+                shell_depth=$((shell_depth + 1))
+                return 0
+                ;;
+            (fi | done | 'esac' | '}')
+                if [[ $shell_depth -gt 0 ]]; then
+                    shell_depth=$((shell_depth - 1))
+                fi
+                ;;
+            *) return 0 ;;
+        esac
+        i=$((i + 1))
+    done
+    return 0
+}
+
 # Records compound commands at every position where a reserved word can start.
 # pipe_stack holds one letter per open compound: c for case, b for the others.
 # Only unquoted words in command position count as keywords.
@@ -269,21 +299,23 @@ track_pipe_compounds() {
 }
 
 end_command() {
-    local i entry scan=0
+    local i entry scan=0 tag
     end_word
     skip_word=0
     if [[ ${#words[@]} -gt 0 ]]; then
-        # A compound that receives the pipe (cat <<EOF | if …; then sh; fi)
-        # still has shell commands after ; or ). Keep pipe_chain until the
-        # outermost compound closes.
+        # Keep pipe_chain through compounds that receive a pipe.
         if [[ $pipe_chain -eq 1 ]]; then
             track_pipe_compounds
         fi
+        # Nesting depth for shell_seen: { bash; } <<EOF must not clear on the
+        # inner ";", but bash; cat <<EOF must.
+        track_shell_compounds
         if command_is_shell; then
             scan=1
-            # cat <<EOF | sh: the shell reads earlier stdout, which may be a
-            # heredoc body. Upgrade every heredoc still open in this pipeline.
-            if [[ $pipe_chain -eq 1 ]] && [[ ${#heredocs[@]} -gt 0 ]]; then
+            shell_seen=1
+            # Shell on this line (before or after <<, any separator) reads or
+            # may run the heredoc: { bash; } <<EOF, cat <<EOF && bash, | sh.
+            if [[ ${#heredocs[@]} -gt 0 ]]; then
                 for i in "${!heredocs[@]}"; do
                     entry=${heredocs[$i]}
                     case "$entry" in
@@ -294,13 +326,15 @@ end_command() {
         fi
         check_command
     fi
-    # Tag heredocs declared by this command only. A later | cat or ; true must
-    # not clear that tag, and a later cat <<EOF must not inherit a prior bash -c.
+    # Tag heredocs declared by this command. shell_seen covers a shell earlier
+    # on the same line ({ bash; } <<EOF); scan covers a shell declarer.
     if [[ ${#heredocs[@]} -gt 0 ]]; then
         for i in "${!heredocs[@]}"; do
             entry=${heredocs[$i]}
             [[ "$entry" == '?'* ]] || continue
-            heredocs[$i]="$scan${entry:1}"
+            tag=$scan
+            [[ $shell_seen -eq 1 ]] && tag=1
+            heredocs[$i]="$tag${entry:1}"
         done
     fi
     words=()
@@ -364,13 +398,14 @@ read_heredoc_bodies() {
         fi
     done
     heredocs=()
+    shell_seen=0
 }
 
 # Reads commands from SRC at POS, up to the unquoted $1 (")", "`", or nothing
 # for the end of SRC), and checks each one.
 parse() {
     local close=$1 c next word="" in_word=0 skip_word=0 quoted=0 quoted_word=0
-    local pipe_chain=0 pipe_stack="" case_pattern=0 saved_pipe
+    local pipe_chain=0 pipe_stack="" case_pattern=0 saved_pipe shell_seen=0 shell_depth=0
     local words=() word_quoted=() heredocs=()
 
     while fill && [[ $POS -lt ${#SRC} ]]; do
@@ -460,9 +495,12 @@ parse() {
                     [[ "${SRC:$POS:1}" != ">" ]] || POS=$((POS + 1))
                 else
                     end_command
-                    # && inside a piped compound must not drop the pipe; a
-                    # background & after the compound still clears below.
-                    [[ -n "$pipe_stack" ]] || pipe_chain=0
+                    # && inside a compound must not drop the pipe or shell_seen;
+                    # a background & after the compound still clears below.
+                    if [[ -z "$pipe_stack" ]]; then
+                        pipe_chain=0
+                    fi
+                    [[ $shell_depth -gt 0 ]] || shell_seen=0
                 fi
                 ;;
             ';')
@@ -474,8 +512,24 @@ parse() {
                     fi
                 fi
                 [[ -n "$pipe_stack" ]] || pipe_chain=0
+                [[ $shell_depth -gt 0 ]] || shell_seen=0
                 ;;
             '|')
+                end_word
+                # esac closes the case while case_pattern is still set; a
+                # following | is a real pipe. Do not treat fi|done|esac the
+                # same way — those appear as case pattern text.
+                if [[ $case_pattern -eq 1 && ${#words[@]} -eq 1 && "${words[0]}" == 'esac' ]]; then
+                    end_command
+                    if [[ "$next" == "|" ]]; then
+                        POS=$((POS + 1))
+                        [[ -n "$pipe_stack" ]] || pipe_chain=0
+                    else
+                        [[ "$next" != "&" ]] || POS=$((POS + 1))
+                        pipe_chain=1
+                    fi
+                    continue
+                fi
                 if [[ $case_pattern -eq 1 ]]; then
                     # fi|done|esac inside a case pattern is pattern text, not a pipe.
                     word+='|'
@@ -500,9 +554,11 @@ parse() {
                     :
                 else
                     # Nested subshell: parse it without dropping the outer pipe.
+                    # ( bash ) <<EOF feeds the subshell; propagate shell_seen up.
                     saved_pipe=$pipe_chain
                     parse ")"
                     pipe_chain=$saved_pipe
+                    [[ ${LAST_SHELL_SEEN:-0} -eq 1 ]] && shell_seen=1
                 fi
                 ;;
             ')')
@@ -520,6 +576,7 @@ parse() {
         esac
     done
     end_command
+    LAST_SHELL_SEEN=$shell_seen
 }
 
 # Appends everything up to a character matching $1, or to the end of the
@@ -750,7 +807,11 @@ words_look_like_force_push() {
             continue
         fi
         case "$word" in
-            --force | --force=* | --force-with-lease* | --force-if-includes* | --mirror) return 0 ;;
+            --force-with-lease* | --force-if-includes*)
+                [[ "$ALLOW_LEASE" -eq 1 ]] && continue
+                return 0
+                ;;
+            --force | --force=* | --mirror) return 0 ;;
             --*) ;;
             -*f*) return 0 ;;
             +?*) return 0 ;;
@@ -904,12 +965,48 @@ split_shell_commands() {
     printf '%s' "$out"
 }
 
+# Linear force-push sniff for large bodies (bash 3.2 char loops are O(n²)).
+looks_like_force_push_fast() {
+    local s=$1 cleaned lease_ok=0
+    [[ "$s" == *git* && "$s" == *push* ]] || return 1
+    cleaned=$(printf '%s' "$s" | sed -e "s/'[^']*'//g" -e 's/"[^"]*"//g' -e 's/#.*//')
+    [[ "$cleaned" == *git* && "$cleaned" == *push* ]] || return 1
+    [[ "$ALLOW_LEASE" -eq 1 ]] && lease_ok=1
+    if printf '%s' "$cleaned" | grep -a -Eq -- \
+        '(^|[^[:alnum:]_])git([[:space:]]|$)'; then
+        :
+    else
+        return 1
+    fi
+    if printf '%s' "$cleaned" | grep -a -Eq -- \
+        '(^|[^[:alnum:]_])push([[:space:]]|$)'; then
+        :
+    else
+        return 1
+    fi
+    if printf '%s' "$cleaned" | grep -a -Eq -- \
+        '--force(=|[[:space:]]|$)|--mirror|(^|[[:space:]])-[A-Za-z]*f([A-Za-z]*[[:space:]]|$)|(^|[[:space:]])\+[A-Za-z0-9_]'; then
+        if [[ $lease_ok -eq 1 ]] && printf '%s' "$cleaned" | grep -a -Eq -- \
+            '--force-with-lease|--force-if-includes' &&
+            ! printf '%s' "$cleaned" | grep -a -Eq -- \
+                '--force(=|[[:space:]]|$)|--mirror|(^|[[:space:]])-[A-Za-z]*f|(^|[[:space:]])\+'; then
+            return 1
+        fi
+        return 0
+    fi
+    return 1
+}
+
 # True when $1 looks like it force-pushes after nested heredocs and decoys
 # are stripped. Nested bodies go first so quoted delimiters still parse.
 # Every simple command in the body is checked, so `echo ok; git push --force`
-# matches.
+# matches. Large bodies take the linear fast path.
 looks_like_force_push() {
     local out line
+    [[ ${#1} -ge 4096 ]] && {
+        looks_like_force_push_fast "$1"
+        return
+    }
     out=$(strip_nested_heredocs "$1")
     out=$(strip_decoy_text "$out")
     out=$(split_shell_commands "$out")
@@ -955,16 +1052,76 @@ tail_has_shell() {
     return 1
 }
 
+# Large-input backstop: line peels + grep, no per-character indexing.
+backstop_heredoc_large() {
+    local text=$1 rest line decl_tail body delim strip in_body=0
+    rest=$text
+    while [[ -n $rest || $in_body -eq 1 ]]; do
+        if [[ $rest == *$'\n'* ]]; then
+            line=${rest%%$'\n'*}
+            rest=${rest#*$'\n'}
+        else
+            line=$rest
+            rest=
+        fi
+        if [[ $in_body -eq 1 ]]; then
+            if [[ -n "$strip" ]]; then
+                while [[ "$line" == $'\t'* ]]; do
+                    line=${line#?}
+                done
+            fi
+            if [[ "$line" == "$delim" ]]; then
+                if looks_like_force_push_fast "$body" && tail_has_shell "$decl_tail"; then
+                    deny "heredoc-to-shell" "$text"
+                fi
+                in_body=0
+                body=
+                continue
+            fi
+            body+="$line"$'\n'
+            [[ -n $rest || -n $line ]] || break
+            continue
+        fi
+        if [[ "$line" == *'<<'* ]]; then
+            # Rough parse: take text after the last << on the line.
+            decl_tail=${line##*<<}
+            strip=
+            if [[ "$decl_tail" == -* ]]; then
+                strip=-
+                decl_tail=${decl_tail#-}
+            fi
+            while [[ "$decl_tail" == [[:space:]]* ]]; do
+                decl_tail=${decl_tail#?}
+            done
+            delim=${decl_tail%%[[:space:]\;\|\&\(\)\<\>]*}
+            delim=${delim//\'/}
+            delim=${delim//\"/}
+            [[ -n "$delim" ]] || continue
+            decl_tail=${decl_tail#"$delim"}
+            # Only worth scanning when a shell is on the declaration line.
+            tail_has_shell "$decl_tail" || continue
+            in_body=1
+            body=
+            continue
+        fi
+        [[ -n $rest ]] || break
+    done
+}
+
 # Fail closed: if a heredoc body looks like a force push and a shell word
 # appears on the same declaration line after << (e.g. cat <<EOF | … sh), deny
 # even when the precise parse missed the pipe through a compound or quote edge
 # case. Heredocs inside quotes are ignored. Shells only on later lines are left
 # to the precise parser (writing a script file then running bash is not this
-# bypass).
+# bypass). Large inputs use a linear path — bash 3.2 char scans are O(n²).
 backstop_heredoc_to_shell() {
     local text=$1
     local pos=0 n=${#text} c q delim body rest line strip decl_tail
     [[ "$text" == *'<<'* ]] || return 0
+    if [[ $n -ge 8192 ]]; then
+        backstop_heredoc_large "$text"
+        return 0
+    fi
     while [[ $pos -lt $n ]]; do
         c=${text:pos:1}
         # Skip quoted regions so eval '…<<…' and similar are not scanned.

@@ -340,6 +340,56 @@ for depth in 2 3; do
 done
 printf 'generated %d piped compound cases\n' "$generated"
 
+# Heredoc attached to a compound/function that already ran a shell.
+for form in \
+    '{ bash; }' \
+    'f() { sh; }' \
+    '( bash )' \
+    'while false; do bash; done' \
+    'until false; do bash; done' \
+    'for x in a; do bash; done'
+do
+    run deny "$form <<EOF"$'\ngit push --force\nEOF'
+    run deny "$form <<EOF"$'\ngit push origin "+main"\nEOF'
+done
+
+# Pipe after a compound closer (including esac while case_pattern is live).
+for op in '|' "$pipe_amp"; do
+    for closer in \
+        'case x in x) :;; esac' \
+        'while true; do :; break; done' \
+        'if true; then :; fi' \
+        '{ :; }' \
+        '( : )'
+    do
+        run deny "cat <<EOF $op $closer $op git push --force"$'\nhi\nEOF'
+        run deny "$closer $op git push --force"
+    done
+done
+
+# Shell after the heredoc on the same line with non-pipe separators.
+for sep in '&&' ';' '||'; do
+    run deny "cat >f <<EOF $sep bash f"$'\ngit push --force\nEOF'
+    run deny "cat >f <<EOF $sep bash f"$'\ngit push origin "+main"\nEOF'
+done
+
+# Large heredoc bodies must stay under the 10s hook timeout on bash 3.2.
+# Build the JSON via --rawfile so a 128KB body never hits ARG_MAX on argv.
+for kb in 32 128; do
+    body_file=$(mktemp)
+    {
+        printf 'cat <<EOF | sh\ngit push --force\n'
+        dd if=/dev/zero bs=1024 count="$kb" 2>/dev/null | tr '\0' x
+        printf '\nEOF\n'
+    } >"$body_file"
+    SECONDS=0
+    payload=$(jq -n --rawfile c "$body_file" '{tool_name:"Bash",tool_input:{command:$c}}')
+    got=$(verdict "$payload")
+    rm -f "$body_file"
+    [[ $SECONDS -lt 5 ]] || got="$got after ${SECONDS}s"
+    check deny "after ${kb}KB heredoc body (${SECONDS}s)" "$got"
+done
+
 run allow 'echo hi # git push -f'
 run allow 'git push # -f'
 run allow 'grep -r "git push -f" .'
