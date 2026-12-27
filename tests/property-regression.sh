@@ -561,15 +561,26 @@ property_unreadable_settings_are_untouched() {
 }
 
 # The Cursor merge applies the tracked keys and keeps the rest of the live
-# file, permissions above all.
+# file, permissions above all. The tracked file is generated so it sometimes
+# carries a permissions key; the real cursor/cli-config.json never does, so a
+# merge that forgot del(.permissions) would still have passed against it.
 property_cursor_merge_keeps_local_state() {
     local i box live tracked key fields
     load_merge_libs
-    tracked="$REPO_ROOT/cursor/cli-config.json"
     for ((i = 0; i < CASES; i++)); do
         box="$TEST_ROOT/cursor-$i"
         mkdir "$box"
         live="$box/cli-config.json"
+        tracked="$box/tracked.json"
+        fields=""
+        for key in editor display approvalMode hints permissions; do
+            rand 2
+            [[ "$R" -eq 1 ]] || continue
+            pick '{"vimMode":true}' '{"mode":"zen"}' '"manual"' true \
+                '["Shell(git)","Shell(ls)"]' '{"allow":["Shell(ls)"]}'
+            fields+=",\"$key\":$P"
+        done
+        printf '{%s}\n' "${fields#,}" >"$tracked"
         fields=""
         for key in authInfo permissions privacyCache "local key" editor display approvalMode hints; do
             rand 2
@@ -588,7 +599,7 @@ property_cursor_merge_keeps_local_state() {
             | ($new | keys) == ($old + $tracked | keys)
               and all($new | keys[]; . as $k
                   | $new[$k] == (if $tracked | has($k) then $tracked[$k] else $old[$k] end))
-        ' "$live" >/dev/null || fail "case $i: $(cat "$box/original")${NL}became $(jq -c . "$live")"
+        ' "$live" >/dev/null || fail "case $i: $(cat "$box/original")${NL}tracked $(cat "$tracked")${NL}became $(jq -c . "$live")"
     done
 }
 
