@@ -4,7 +4,10 @@
 # the same cases.
 #
 # Run: bash tests/property-regression.sh [property...]
-# PROPERTY_SEED and PROPERTY_CASES (per property) try other inputs.
+# PROPERTY_SEED and PROPERTY_CASES try other inputs. CASES is the budget each
+# property spends, but not always one case per iteration: the push-oracle
+# property runs 2*CASES commands, and setup counts link paths across rounds
+# (about 21 paths per round on Linux), not rounds themselves.
 
 # Generated commands and fake tools are single-quoted on purpose.
 # shellcheck disable=SC2016
@@ -709,11 +712,12 @@ same_content() {
     fi
 }
 
-# #52, #68: whatever is where a link should go, setup either knows it as its
-# own or keeps it in a backup, and names the hooks that stop running. A dry run
-# and a second run change nothing.
+# #68: whatever is where a link should go, setup either knows it as its own or
+# keeps it in a backup, and names the hooks that stop running. A dry run and a
+# second run change nothing.
 property_setup_keeps_user_files() {
     local round=0 checked=0 n rel kind path keep old found backup warning
+    local forced_hooks_dir=0
     fake_setup_host
     # shellcheck source=lib/links.sh
     source "$REPO_ROOT/lib/links.sh"
@@ -732,11 +736,23 @@ property_setup_keeps_user_files() {
         n=0
         while IFS='|' read -r _ kind rel path; do
             n=$((n + 1))
-            gen_existing "$path" "$rel"
-            if [[ "$rel" == claude/hooks ]]; then
-                if [[ -d "$path" ]] && [[ ! -L "$path" ]]; then
+            if [[ "$rel" == claude/hooks ]] && [[ "$forced_hooks_dir" -eq 0 ]]; then
+                # A real ~/.claude/hooks directory is only about 1 in 4 random
+                # rounds; force it once so hook-backup warnings are covered.
+                # Always leave one user-owned hook so the warning is non-empty.
+                mkdir -p "$(dirname "$path")"
+                mkdir "$path"
+                gen_hook_files "$path"
+                printf 'edited %s\n' "$RNG" >"$path/block-force-push.sh"
+                KEEP=1
+                forced_hooks_dir=1
+            else
+                gen_existing "$path" "$rel"
+                if [[ "$rel" == claude/hooks ]] && [[ -d "$path" ]] && [[ ! -L "$path" ]]; then
                     gen_hook_files "$path"
                 fi
+            fi
+            if [[ "$rel" == claude/hooks ]]; then
                 user_hook_names "$path"
             fi
             [[ "$KEEP" -eq 0 ]] || cp -RP "$path" "$old/$n"
@@ -838,8 +854,8 @@ property_setup_reports_what_failed() {
     done
 }
 
-# #52: one package apt lacks or cannot install must not stop the others, and
-# the result names exactly the required ones that are missing.
+# 30ce72e: one package apt lacks or cannot install must not stop the others,
+# and the result names exactly the required ones that are missing.
 property_apt_reports_what_failed() {
     local i pkg state requested missing bad status got lib="$TEST_ROOT/setup-lib"
     fake_setup_host
