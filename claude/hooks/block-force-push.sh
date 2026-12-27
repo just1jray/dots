@@ -230,7 +230,7 @@ end_command() {
             name=${words[0]##*/}
             case "$name" in
                 if | while | until | for | case) pipe_compound=$((pipe_compound + 1)) ;;
-                fi | done | esac)
+                'fi' | 'done' | 'esac')
                     [[ $pipe_compound -gt 0 ]] && pipe_compound=$((pipe_compound - 1))
                     ;;
             esac
