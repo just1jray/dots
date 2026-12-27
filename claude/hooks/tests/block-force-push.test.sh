@@ -182,6 +182,10 @@ run deny "cat <<EOF ${pipe_amp} case x in x) sh ;; esac"$'\ngit push --force\nEO
 run allow 'git push origin main'
 run allow 'git push -u origin feat'
 
+# Redirects that stay attached to git push; the force flag is a later argument.
+push_redirects=('2>&1' '>&2' '&>/dev/null' '&>>log' '>|log' '>>log' '2>>log' '<&0' '<>file')
+force_flags=('-f' '--force' '+main')
+
 heredoc_bodies=(
     $'git push --force'
     $'echo ok; git push --force'
@@ -200,10 +204,25 @@ for op in '|' "$pipe_amp"; do
         'case fi in fi|done|esac) sh;; esac' \
         "if true; then 'fi'; sh; fi" \
         "if true; then 'esac'; sh; fi" \
-        "case x in x) 'fi'; sh;; esac"
+        "case x in x) 'fi'; sh;; esac" \
+        'select x in a; do bash; break; done'
     do
         for body in "${heredoc_bodies[@]}"; do
             run deny "cat <<EOF $op $compound"$'\n'"$body"$'\nEOF'
+        done
+    done
+done
+
+# Redirect operators before a force flag must still deny (backstop + precise).
+for op in '|' "$pipe_amp"; do
+    for wrap in \
+        'select x in a; do bash; break; done' \
+        'if true; then sh; fi'
+    do
+        for redir in "${push_redirects[@]}"; do
+            for flag in "${force_flags[@]}"; do
+                run deny "cat <<'EOF' $op $wrap"$'\n'"git push $redir $flag"$'\nEOF'
+            done
         done
     done
 done
@@ -212,6 +231,10 @@ done
 run allow $'cat <<EOF | sh\nhello\nEOF'
 run allow "cat <<EOF ${pipe_amp} bash"$'\necho hi\nEOF'
 run allow $'cat <<EOF | sh\necho ok; echo hi\nEOF'
+run allow $'cat <<EOF | sh\ngit push 2>&1 origin main\nEOF'
+run allow $'cat <<EOF | sh\ngit push >|log origin main\nEOF'
+run allow 'git push 2>&1 origin main'
+run allow 'git push >|log origin main'
 
 # GEN is $2 wrapped in compound form $1.
 wrap_compound() {
@@ -221,6 +244,7 @@ wrap_compound() {
         while) GEN="while true; do :; $inner; break; done" ;;
         until) GEN="until false; do :; $inner; break; done" ;;
         for) GEN="for x in a; do :; $inner; done" ;;
+        select) GEN="select x in a; do :; $inner; break; done" ;;
         case) GEN="case x in x) :; $inner ;; esac" ;;
         case-paren) GEN="case x in (x) :; $inner ;; esac" ;;
         brace) GEN="{ :; $inner; }" ;;
@@ -237,9 +261,29 @@ wrap_compound() {
     esac
 }
 
-compound_forms=(if while until for case case-paren brace subshell quoted-fi case-keywords if-paren then-if else-if do-if brace-if)
+compound_forms=(if while until for select case case-paren brace subshell quoted-fi case-keywords if-paren then-if else-if do-if brace-if)
 piped_shells=(sh bash 'bash -s')
 generated=0
+
+# Builds a force-push heredoc body, sometimes with a redirect before the flag.
+make_force_body() {
+    local n=$1 redir flag
+    case $((n % 5)) in
+        0) GEN=$'git push --force' ;;
+        1) GEN=$'echo ok; git push --force' ;;
+        2) GEN=$'true && git push -f' ;;
+        3)
+            redir=${push_redirects[$((n % ${#push_redirects[@]}))]}
+            flag=${force_flags[$((n % ${#force_flags[@]}))]}
+            GEN="git push $redir $flag"
+            ;;
+        *)
+            redir=${push_redirects[$(((n + 3) % ${#push_redirects[@]}))]}
+            flag=${force_flags[$(((n + 1) % ${#force_flags[@]}))]}
+            GEN="echo ok; git push $redir $flag"
+            ;;
+    esac
+}
 
 # Builds a chain of the given forms around a shell, alternating between putting
 # the shell in the innermost block and putting it after that block closes.
@@ -258,8 +302,8 @@ check_compound_chain() {
         wrap_compound "${forms[$j]}" "$body"
         body=$GEN
     done
-    # Rotate through bare force-push and force-push after another command.
-    hbody=${heredoc_bodies[$((generated % ${#heredoc_bodies[@]}))]}
+    make_force_body "$generated"
+    hbody=$GEN
     generated=$((generated + 1))
     run deny "cat <<EOF $op $body"$'\n'"$hbody"$'\nEOF'
 }

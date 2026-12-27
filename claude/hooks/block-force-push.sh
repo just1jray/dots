@@ -245,7 +245,8 @@ track_pipe_compounds() {
             if | while | until | '{')
                 pipe_stack+=b
                 ;;
-            for)
+            for | select)
+                # select uses do/done like for; keep the pipe through the body.
                 pipe_stack+=b
                 return 0
                 ;;
@@ -673,22 +674,25 @@ strip_decoy_text() {
 }
 
 # True when $1 is a redirect operator that takes a following word as its target.
+# Dup forms with the fd already attached (2>&1) are not ops — see attached.
 is_redirect_op() {
     case "$1" in
-        '>' | '>>' | '<' | '<>' | '>&' | '&>' | '>|' | [0-9]'>' | [0-9]'>>' | [0-9]'<' | [0-9]'>&')
+        '>' | '>>' | '<' | '<>' | '>&' | '<&' | '&>' | '&>>' | '>|' | \
+        [0-9]'>' | [0-9]'>>' | [0-9]'<' | [0-9]'>&' | [0-9]'<&')
             return 0
             ;;
     esac
     return 1
 }
 
-# True when $1 is a redirect with an attached target (>-f, 2>file, &>-, …).
+# True when $1 is a complete redirect including its target (2>&1, >file, &>/dev/null).
 is_redirect_attached() {
     is_redirect_op "$1" && return 1
-    # Longer operators first so >>file is not eaten by >*.
+    # Longer operators first so >>file / 2>&1 are not eaten by >* / 2>*.
     case "$1" in
-        [0-9]'>>'* | '>>'* | [0-9]'>&'* | '>&'* | '&>'* | '<>'* | '>|'?* | \
-        [0-9]'>'* | '>'* | [0-9]'<'* | '<'*)
+        '&>>'* | '&>'* | [0-9]'>>&'* | [0-9]'>&'[0-9]* | '>&'[0-9]* | \
+        [0-9]'<&'[0-9]* | '<&'[0-9]* | [0-9]'>>'* | '>>'* | [0-9]'>|'* | '>|'* | \
+        '<>'* | [0-9]'>'* | '>'* | [0-9]'<'* | '<'*)
             return 0
             ;;
     esac
@@ -822,11 +826,69 @@ strip_nested_heredocs() {
     printf '%s' "$out"
 }
 
+# If a redirection operator starts at $i in $s, append it to out and advance i.
+# Keeps N>&M, >|, &>, &>> and friends as one token so & and | inside them are
+# not treated as command separators.
+take_redirect_token() {
+    local j=$i
+    while [[ $j -lt $n && "${s:j:1}" == [[:digit:]] ]]; do
+        j=$((j + 1))
+    done
+    # &> and &>> never take a leading fd.
+    if [[ $j -eq $i ]]; then
+        if [[ "${s:i:3}" == '&>>' ]]; then
+            out+=${s:i:3}
+            i=$((i + 3))
+            return 0
+        fi
+        if [[ "${s:i:2}" == '&>' ]]; then
+            out+=${s:i:2}
+            i=$((i + 2))
+            return 0
+        fi
+    fi
+    if [[ "${s:j:2}" == '>>' ]]; then
+        out+=${s:i:$((j - i + 2))}
+        i=$((j + 2))
+        return 0
+    fi
+    if [[ "${s:j:2}" == '>&' || "${s:j:2}" == '<&' ]]; then
+        out+=${s:i:$((j - i + 2))}
+        i=$((j + 2))
+        # Dup target is part of the token (2>&1, 2>&1-, &2).
+        while [[ $i -lt $n && "${s:i:1}" == [[:digit:]] ]]; do
+            out+=${s:i:1}
+            i=$((i + 1))
+        done
+        if [[ $i -lt $n && "${s:i:1}" == '-' ]]; then
+            out+=-
+            i=$((i + 1))
+        fi
+        return 0
+    fi
+    if [[ "${s:j:2}" == '>|' || "${s:j:2}" == '<>' ]]; then
+        out+=${s:i:$((j - i + 2))}
+        i=$((j + 2))
+        return 0
+    fi
+    if [[ "${s:j:1}" == '>' || "${s:j:1}" == '<' ]]; then
+        out+=${s:i:$((j - i + 1))}
+        i=$((j + 1))
+        return 0
+    fi
+    return 1
+}
+
 # Split $1 into rough simple commands on newlines, ;, &&, ||, |, and &.
+# Redirection operators are copied as single tokens first so 2>&1 / >| / &>
+# never introduce a false command break.
 split_shell_commands() {
     local s=$1 out="" c
     local i=0 n=${#s}
     while [[ $i -lt $n ]]; do
+        if take_redirect_token; then
+            continue
+        fi
         if [[ "${s:i:2}" == '&&' || "${s:i:2}" == '||' || "${s:i:2}" == '|&' ]]; then
             out+=$'\n'
             i=$((i + 2))
