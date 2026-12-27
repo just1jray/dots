@@ -53,11 +53,13 @@ deny() {
 #
 # scan_text, parse, and the helpers below share variables through bash's
 # dynamic scope: SRC, POS, and REST belong to scan_text; words, word, in_word,
-# skip_word, heredocs, and pipe_chain to the innermost parse. Each heredoc
-# entry records whether to scan its body: the declarer is a shell
+# skip_word, heredocs, pipe_chain, and pipe_compound to the innermost parse.
+# Each heredoc entry records whether to scan its body: the declarer is a shell
 # (bash <<EOF; true), or a later pipeline stage is a shell that receives the
-# heredoc through a pipe (cat <<EOF | sh). A later cat <<EOF does not inherit
-# a prior bash -c on the same line.
+# heredoc through a pipe (cat <<EOF | sh, or cat <<EOF | if …; then sh; fi).
+# A later cat <<EOF does not inherit a prior bash -c on the same line.
+# pipe_compound counts if/while/until/for/case opened while pipe_chain is set,
+# so ; and ) inside the compound do not clear the pipe before fi/done/esac.
 
 # Bytes, not characters: indexing a long string is much faster this way.
 LC_ALL=C
@@ -217,10 +219,22 @@ end_word() {
 }
 
 end_command() {
-    local i entry scan=0
+    local i entry scan=0 name
     end_word
     skip_word=0
     if [[ ${#words[@]} -gt 0 ]]; then
+        # A compound that receives the pipe (cat <<EOF | if …; then sh; fi)
+        # still has shell commands after ; or ). Keep pipe_chain until the
+        # matching fi/done/esac.
+        if [[ $pipe_chain -eq 1 ]]; then
+            name=${words[0]##*/}
+            case "$name" in
+                if | while | until | for | case) pipe_compound=$((pipe_compound + 1)) ;;
+                fi | done | esac)
+                    [[ $pipe_compound -gt 0 ]] && pipe_compound=$((pipe_compound - 1))
+                    ;;
+            esac
+        fi
         if command_is_shell; then
             scan=1
             # cat <<EOF | sh: the shell reads earlier stdout, which may be a
@@ -311,6 +325,7 @@ read_heredoc_bodies() {
 # for the end of SRC), and checks each one.
 parse() {
     local close=$1 c next word="" in_word=0 skip_word=0 quoted=0 pipe_chain=0
+    local pipe_compound=0
     local words=() heredocs=()
 
     while fill && [[ $POS -lt ${#SRC} ]]; do
@@ -397,18 +412,20 @@ parse() {
                     [[ "${SRC:$POS:1}" != ">" ]] || POS=$((POS + 1))
                 else
                     end_command
-                    pipe_chain=0
+                    # && inside a piped compound must not drop the pipe; a
+                    # background & after the compound still clears below.
+                    [[ $pipe_compound -gt 0 ]] || pipe_chain=0
                 fi
                 ;;
             ';')
                 end_command
-                pipe_chain=0
+                [[ $pipe_compound -gt 0 ]] || pipe_chain=0
                 ;;
             '|')
                 if [[ "$next" == "|" ]]; then
                     end_command
                     POS=$((POS + 1))
-                    pipe_chain=0
+                    [[ $pipe_compound -gt 0 ]] || pipe_chain=0
                 else
                     # | and |& both feed stdout (and for |&, stderr) to the
                     # next command. Consume the & so a later bare-& handler
@@ -426,7 +443,7 @@ parse() {
             ')')
                 # Without an open "(", this ends a case pattern.
                 end_command
-                pipe_chain=0
+                [[ $pipe_compound -gt 0 ]] || pipe_chain=0
                 [[ "$close" != ")" ]] || break
                 ;;
             *)
