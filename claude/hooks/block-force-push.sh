@@ -410,7 +410,11 @@ parse() {
                     POS=$((POS + 1))
                     pipe_chain=0
                 else
+                    # | and |& both feed stdout (and for |&, stderr) to the
+                    # next command. Consume the & so a later bare-& handler
+                    # does not clear pipe_chain.
                     end_command
+                    [[ "$next" != "&" ]] || POS=$((POS + 1))
                     pipe_chain=1
                 fi
                 ;;
