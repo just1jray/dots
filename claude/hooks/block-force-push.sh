@@ -36,7 +36,12 @@ cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null) |
 [[ "$cmd" == *push* ]] || exit 0
 
 deny() {
-    jq -n --arg reason "Force push blocked by block-force-push.sh ($1 in: $2). Use a normal push, or edit the hook if this is intentional." '{
+    # Truncate the snippet so a huge heredoc body cannot blow ARG_MAX on jq.
+    local snippet=$2
+    if [[ ${#snippet} -gt 200 ]]; then
+        snippet="${snippet:0:200}..."
+    fi
+    jq -n --arg reason "Force push blocked by block-force-push.sh ($1 in: $snippet). Use a normal push, or edit the hook if this is intentional." '{
         hookSpecificOutput: {
             hookEventName: "PreToolUse",
             permissionDecision: "deny",
@@ -430,6 +435,54 @@ scan_text() {
     parse ""
 }
 
+# Fail closed for the heredoc-to-shell bypass (cat <<EOF | sh, { bash; } <<EOF,
+# and friends). Whole-text grep stays linear on bash 3.2; false denies such as
+# `cat <<EOF | grep sh` with a force-looking body are accepted.
+deny_heredoc_force_to_shell() {
+    local tmp force_re
+    [[ "$cmd" == *git* && "$cmd" == *push* ]] || return 0
+    # Real heredoc (<<, <<-), not a here-string (<<<).
+    [[ "$cmd" == *'<<'* ]] || return 0
+
+    tmp=$(mktemp) || return 0
+    # Temp file + grep -E: no pipes under pipefail, no per-character body walks.
+    printf '%s' "$cmd" >"$tmp" || {
+        rm -f "$tmp"
+        return 0
+    }
+    # (^|[^<]) blocks matching the trailing << inside a here-string <<<.
+    if ! grep -a -Eq '(^|[^<])<<(-|[^<]|$)' "$tmp"; then
+        rm -f "$tmp"
+        return 0
+    fi
+
+    # Shell interpreter word anywhere (path prefixes ok: /bin/sh, env bash, …).
+    if ! grep -a -Eq \
+        '(^|[^[:alnum:]_])(sh|bash|zsh|dash|ksh|fish|eval|source)([^[:alnum:]_]|$)|(^|[[:space:];|&({])\.[[:space:]]' \
+        "$tmp"
+    then
+        rm -f "$tmp"
+        return 0
+    fi
+
+    # Force-looking git push on one line (quoted flags / +refspecs included).
+    # [^\n]* keeps the match linear; --force-with-lease only when lease is denied.
+    if [[ "$ALLOW_LEASE" -eq 1 ]]; then
+        force_re='git[[:space:]]+push[^\n]*([^[:alnum:]](-[[:alnum:]]*f|--force(=|[^\n]|$)|--force-if-includes)([^[:alnum:]]|$)|[[:space:]"'\'']\+[A-Za-z0-9_./:{}^~@-]+)'
+    else
+        force_re='git[[:space:]]+push[^\n]*([^[:alnum:]](-[[:alnum:]]*f|--force|--force-with-lease|--force-if-includes)([^[:alnum:]]|$)|[[:space:]"'\'']\+[A-Za-z0-9_./:{}^~@-]+)'
+    fi
+    if ! grep -a -Eq -- "$force_re" "$tmp"; then
+        rm -f "$tmp"
+        return 0
+    fi
+
+    rm -f "$tmp"
+    deny "heredoc-to-shell" "$cmd"
+}
+
+# Fail-closed heredoc→shell check first so large bodies skip the O(n) walk.
+deny_heredoc_force_to_shell
 scan_text "$cmd"
 
 exit 0

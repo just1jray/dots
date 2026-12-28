@@ -4,7 +4,10 @@
 # the same cases.
 #
 # Run: bash tests/property-regression.sh [property...]
-# PROPERTY_SEED and PROPERTY_CASES (per property) try other inputs.
+# PROPERTY_SEED and PROPERTY_CASES try other inputs. CASES is the budget each
+# property spends, but not always one case per iteration: the push-oracle
+# property runs 2*CASES commands, and setup counts link paths across rounds
+# (about 21 paths per round on Linux), not rounds themselves.
 
 # Generated commands and fake tools are single-quoted on purpose.
 # shellcheck disable=SC2016
@@ -201,15 +204,16 @@ wrap_command() {
         4) CMD="while $x${end}do break; done" ;;
         5) CMD="for b in a b; do $x${end}done" ;;
         6) CMD="{ $x$end}" ;;
-        7) CMD="($x$NL)" ;;
+        7) CMD="( $x$NL)" ;;
         8) CMD="f() { $x$end}; f" ;;
         9) CMD="function f { $x$end}; f" ;;
         10) CMD="case a in (a) $x$NL;; esac" ;;
         11) CMD="bash -c $Q" ;;
         12) CMD="sh -eo pipefail -c $Q" ;;
         13) CMD="eval $Q" ;;
-        14) CMD="echo \"\$($x$NL)\"" ;;
-        15) CMD="cat <($x$NL)" ;;
+        # A space after $( or <( keeps a nested ( from becoming arithmetic.
+        14) CMD="echo \"\$( $x$NL)\"" ;;
+        15) CMD="cat <( $x$NL)" ;;
         16) CMD="bash <<'EOF$1'$NL$x${NL}EOF$1" ;;
         17) CMD="cat <<'EOF$1' | sh$NL$x${NL}EOF$1" ;;
         18) CMD="{ $x$end} | cat" ;;
@@ -284,7 +288,11 @@ fake_push_tools() {
         '        -*f*) kind=forced ;;' \
         '    esac' \
         'done' \
-        'echo "$kind" >>"$PUSH_LOG"'
+        'echo "$kind" >>"$PUSH_LOG"' \
+        'if [ -n "${PUSH_GATE:-}" ]; then echo x >"$PUSH_GATE"; fi'
+    # PUSH_GATE tells the oracle the push finished. A process substitution that
+    # redirects stdout closes its pipe early, so wait in the parent can return
+    # before this process has written the log.
     write_fake sudo 'shift 2; exec "$@"'
     write_fake timeout 'case "$1" in -s) shift 3 ;; *) shift 2 ;; esac; exec "$@"'
     # bash 3.2 runs this instead of the keyword in some places. No exec, since
@@ -299,7 +307,6 @@ fake_push_tools() {
 property_push_hook_agrees_with_shell() {
     local i forced kind want box="$TEST_ROOT/box"
     fake_push_tools
-    export PUSH_LOG="$TEST_ROOT/push.log"
     for ((i = 0; i < CASES * 2; i++)); do
         forced=$((i % 2))
         gen_command_line "$forced"
@@ -313,11 +320,31 @@ property_push_hook_agrees_with_shell() {
         rm -rf "$box"
         mkdir "$box"
         printf ':\n' >"$box/push.sh"
+        # One log and gate per case so a late process substitution cannot
+        # write into the next case. A stdout redirect inside <(...) closes
+        # the process-sub pipe before git finishes; wait alone is not enough,
+        # so the fake signals PUSH_GATE when the push has been logged.
+        PUSH_LOG="$TEST_ROOT/push-$i.log"
+        PUSH_GATE="$TEST_ROOT/gate-$i"
+        export PUSH_LOG PUSH_GATE
         : >"$PUSH_LOG"
+        mkfifo "$PUSH_GATE"
+        # Open the gate before starting so the fake's write does not block.
+        exec 3<>"$PUSH_GATE"
+        {
+            printf '%s\n' "$CMD"
+            printf 'wait\n'
+        } >"$TEST_ROOT/run-$i.sh"
         (
             cd "$box"
-            PATH="$FAKE_BIN:$TOOLS_BIN" HOME="$box" "$BASH" -c "$CMD"
-        ) >"$TEST_ROOT/run.out" 2>&1 </dev/null || true
+            PATH="$FAKE_BIN:$TOOLS_BIN" HOME="$box" "$BASH" "$TEST_ROOT/run-$i.sh"
+        ) >"$TEST_ROOT/run.out" 2>&1 </dev/null &
+        wait $! || true
+        # Block until the push has logged, or briefly if it never runs.
+        read -t 2 -u 3 _ || true
+        exec 3<&-
+        exec 3>&-
+        rm -f "$PUSH_GATE"
         grep -qx "$kind" "$PUSH_LOG" \
             || fail "case $i: a shell should make a $kind push: $CMD$NL$(cat "$TEST_ROOT/run.out")"
         if [[ "$forced" -eq 0 ]] && grep -qx forced "$PUSH_LOG"; then
@@ -325,6 +352,13 @@ property_push_hook_agrees_with_shell() {
         fi
 
         hook_verdict "$(bash_payload "$CMD")"
+        # Fail-closed heredoc handling (main's scanner and the heredoc→shell
+        # rule) can deny commands that never force-push when force-looking text
+        # sits in a heredoc. Accept that class of false deny; still require
+        # every real force push to be denied.
+        if [[ "$V" != "$want" && "$want" == allow && "$V" == deny && "$CMD" == *'<<'* ]]; then
+            continue
+        fi
         [[ "$V" == "$want" ]] || fail "case $i: hook said $V, expected $want: $CMD"
     done
 }
@@ -537,15 +571,26 @@ property_unreadable_settings_are_untouched() {
 }
 
 # The Cursor merge applies the tracked keys and keeps the rest of the live
-# file, permissions above all.
+# file, permissions above all. The tracked file is generated so it sometimes
+# carries a permissions key; the real cursor/cli-config.json never does, so a
+# merge that forgot del(.permissions) would still have passed against it.
 property_cursor_merge_keeps_local_state() {
     local i box live tracked key fields
     load_merge_libs
-    tracked="$REPO_ROOT/cursor/cli-config.json"
     for ((i = 0; i < CASES; i++)); do
         box="$TEST_ROOT/cursor-$i"
         mkdir "$box"
         live="$box/cli-config.json"
+        tracked="$box/tracked.json"
+        fields=""
+        for key in editor display approvalMode hints permissions; do
+            rand 2
+            [[ "$R" -eq 1 ]] || continue
+            pick '{"vimMode":true}' '{"mode":"zen"}' '"manual"' true \
+                '["Shell(git)","Shell(ls)"]' '{"allow":["Shell(ls)"]}'
+            fields+=",\"$key\":$P"
+        done
+        printf '{%s}\n' "${fields#,}" >"$tracked"
         fields=""
         for key in authInfo permissions privacyCache "local key" editor display approvalMode hints; do
             rand 2
@@ -564,7 +609,7 @@ property_cursor_merge_keeps_local_state() {
             | ($new | keys) == ($old + $tracked | keys)
               and all($new | keys[]; . as $k
                   | $new[$k] == (if $tracked | has($k) then $tracked[$k] else $old[$k] end))
-        ' "$live" >/dev/null || fail "case $i: $(cat "$box/original")${NL}became $(jq -c . "$live")"
+        ' "$live" >/dev/null || fail "case $i: $(cat "$box/original")${NL}tracked $(cat "$tracked")${NL}became $(jq -c . "$live")"
     done
 }
 
@@ -674,11 +719,12 @@ same_content() {
     fi
 }
 
-# #52, #68: whatever is where a link should go, setup either knows it as its
-# own or keeps it in a backup, and names the hooks that stop running. A dry run
-# and a second run change nothing.
+# #68: whatever is where a link should go, setup either knows it as its own or
+# keeps it in a backup, and names the hooks that stop running. A dry run and a
+# second run change nothing.
 property_setup_keeps_user_files() {
     local round=0 checked=0 n rel kind path keep old found backup warning
+    local forced_hooks_dir=0
     fake_setup_host
     # shellcheck source=lib/links.sh
     source "$REPO_ROOT/lib/links.sh"
@@ -697,11 +743,23 @@ property_setup_keeps_user_files() {
         n=0
         while IFS='|' read -r _ kind rel path; do
             n=$((n + 1))
-            gen_existing "$path" "$rel"
-            if [[ "$rel" == claude/hooks ]]; then
-                if [[ -d "$path" ]] && [[ ! -L "$path" ]]; then
+            if [[ "$rel" == claude/hooks ]] && [[ "$forced_hooks_dir" -eq 0 ]]; then
+                # A real ~/.claude/hooks directory is only about 1 in 4 random
+                # rounds; force it once so hook-backup warnings are covered.
+                # Always leave one user-owned hook so the warning is non-empty.
+                mkdir -p "$(dirname "$path")"
+                mkdir "$path"
+                gen_hook_files "$path"
+                printf 'edited %s\n' "$RNG" >"$path/block-force-push.sh"
+                KEEP=1
+                forced_hooks_dir=1
+            else
+                gen_existing "$path" "$rel"
+                if [[ "$rel" == claude/hooks ]] && [[ -d "$path" ]] && [[ ! -L "$path" ]]; then
                     gen_hook_files "$path"
                 fi
+            fi
+            if [[ "$rel" == claude/hooks ]]; then
                 user_hook_names "$path"
             fi
             [[ "$KEEP" -eq 0 ]] || cp -RP "$path" "$old/$n"
@@ -803,8 +861,8 @@ property_setup_reports_what_failed() {
     done
 }
 
-# #52: one package apt lacks or cannot install must not stop the others, and
-# the result names exactly the required ones that are missing.
+# 30ce72e: one package apt lacks or cannot install must not stop the others,
+# and the result names exactly the required ones that are missing.
 property_apt_reports_what_failed() {
     local i pkg state requested missing bad status got lib="$TEST_ROOT/setup-lib"
     fake_setup_host
