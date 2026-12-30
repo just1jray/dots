@@ -65,21 +65,17 @@ dots_init_path() {
         fi
     fi
 
-    # Local bin directories
     add_to_path "$HOME/.local/bin"
     add_to_path "$HOME/bin"
 
     # Development tool paths (will be properly initialized in zshrc)
-    # pyenv
     if [[ -d "$HOME/.pyenv/bin" ]]; then
         export PYENV_ROOT="$HOME/.pyenv"
         add_to_path "$PYENV_ROOT/bin"
     fi
 
-    # Cargo (Rust)
     add_to_path "$HOME/.cargo/bin"
 
-    # Go
     add_to_path "$HOME/.local/opt/go/bin"
     add_to_path "$HOME/go/bin"
 
@@ -112,13 +108,11 @@ dots_init_path() {
         done
     fi
 
-    # Bun
     if [[ -d "$HOME/.bun/bin" ]]; then
         export BUN_INSTALL="$HOME/.bun"
         add_to_path "$BUN_INSTALL/bin"
     fi
 
-    # Grok CLI
     add_to_path "$HOME/.grok/bin"
 }
 dots_init_path
@@ -128,7 +122,6 @@ if [[ -z "${LANG-}" ]]; then
     export LANG=en_US.UTF-8
 fi
 
-# Delta as git pager when installed
 if command -v delta &>/dev/null; then
     export GIT_PAGER=delta
 fi
