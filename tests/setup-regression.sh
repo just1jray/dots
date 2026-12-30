@@ -646,6 +646,58 @@ test_foreign_symlink_is_backed_up() {
     done
 }
 
+# With ~/.claude linked to the clone's claude/, each destination there is the
+# source itself. Runs on a copy: the bug moved files out of the clone.
+test_destination_inside_the_clone_is_left_alone() {
+    new_case self-link
+    fake_minimal_commands
+    fake_agent_skills
+    local clone="$CASE_ROOT/clone"
+    local mode item
+    mkdir -p "$clone"
+    cp -R "$REPO_ROOT/." "$clone"
+    ln -s "$clone/claude" "$HOME/.claude"
+
+    for mode in --dry-run --yes --yes --force; do
+        set +e
+        "$BASH" "$clone/setup.sh" --profile ai --skip-plugins "$mode" >"$OUTPUT" 2>&1
+        SETUP_STATUS=$?
+        set -e
+
+        assert_eq "0" "$SETUP_STATUS" "setup $mode should succeed when ~/.claude is the clone's claude/"
+        for item in hooks scripts CLAUDE.md; do
+            assert_contains "Already in place: $HOME/.claude/$item" "$OUTPUT" \
+                "setup $mode should report $item as in place"
+            [ ! -L "$clone/claude/$item" ] || fail "setup $mode must not link claude/$item to itself"
+            (PATH="$HOST_PATH" && diff -r "$REPO_ROOT/claude/$item" "$clone/claude/$item") >/dev/null \
+                || fail "setup $mode must leave the clone's claude/$item unchanged"
+        done
+        if ls -d "$clone"/claude/*.backup_* "$clone"/claude/CLAUDE.md.old_* >/dev/null 2>&1; then
+            fail "setup $mode must not back up the clone's own files"
+        fi
+    done
+}
+
+# A hard link shares the source's inode but is a separate file, which git
+# replaces on the next pull. It still gets a backup and a symlink.
+test_hard_link_to_source_is_replaced() {
+    new_case hard-link
+    fake_minimal_commands
+    local clone="$CASE_ROOT/clone"
+    mkdir -p "$clone"
+    cp -R "$REPO_ROOT/." "$clone"
+    ln "$clone/zsh/zshrc" "$HOME/.zshrc"
+
+    set +e
+    "$BASH" "$clone/setup.sh" --profile minimal --skip-plugins >"$OUTPUT" 2>&1
+    SETUP_STATUS=$?
+    set -e
+
+    assert_eq "0" "$SETUP_STATUS" "a hard link should not fail setup"
+    [ -L "$HOME/.zshrc" ] || fail "a hard link should be replaced by a symlink"
+    ls "$HOME"/.zshrc.old_* >/dev/null 2>&1 || fail "the hard link should be backed up"
+}
+
 test_managed_symlink_from_old_checkout_is_replaced() {
     new_case old-checkout-link
     fake_minimal_commands
@@ -1426,6 +1478,29 @@ test_real_files_and_directories_are_backed_up_intact() {
         "nested files should be in the backup"
 }
 
+test_backups_in_the_same_second_are_all_kept() {
+    new_case same-second-backups
+    fake_minimal_commands
+    write_fake date 'printf "%s\n" 2026-01-02_03-04-05'
+    local backup="$HOME/.zshrc.old_2026-01-02_03-04-05"
+    local content
+
+    # A dangling symlink still holds the name, though -e says it is not there.
+    ln -s "$CASE_ROOT/gone" "$HOME/.zshrc"
+    run_setup --profile minimal --skip-plugins
+    assert_eq "0" "$SETUP_STATUS" "setup over a dangling symlink should succeed"
+    for content in first second; do
+        rm "$HOME/.zshrc"
+        printf '%s\n' "$content" >"$HOME/.zshrc"
+        run_setup --profile minimal --skip-plugins
+        assert_eq "0" "$SETUP_STATUS" "setup over the $content file should succeed"
+    done
+
+    [ -L "$backup" ] || fail "a later backup must not replace the symlink's backup"
+    assert_eq "first" "$(cat "$backup.1")" "the first file should keep its own backup"
+    assert_eq "second" "$(cat "$backup.2")" "the second file should get its own backup"
+}
+
 # An app can save its config between the backup and the link. $1 is the tool
 # setup runs in that window: mv saves just after the backup, ln just before
 # the link itself.
@@ -1508,6 +1583,20 @@ test_gitconfig_local_survives_a_rerun() {
 
     assert_eq "0" "$SETUP_STATUS" "the rerun should succeed"
     cmp -s "$CASE_ROOT/mine" "$HOME/.gitconfig.local" || fail "a rerun must not change ~/.gitconfig.local"
+}
+
+test_gitconfig_local_copy_failure_is_reported() {
+    new_case gitconfig-local-copy-failure
+    fake_minimal_commands
+    # The link's parent directory is missing, so cp fails on macOS and Linux.
+    ln -s "$CASE_ROOT/absent/gitconfig.local" "$HOME/.gitconfig.local"
+
+    run_setup --profile minimal --skip-plugins
+
+    assert_eq "1" "$SETUP_STATUS" "a failed gitconfig.local copy must fail setup"
+    assert_contains "Setup finished with failures: gitconfig.local template copy" "$OUTPUT" \
+        "the final summary should name the failed copy"
+    assert_not_contains "Setup completed successfully!" "$OUTPUT" "setup must not print success"
 }
 
 # Runs the status line on a cached usage response, so it needs no network or
@@ -1628,10 +1717,14 @@ tests=(
     test_zshrc_rex_path_is_last
     test_foreign_symlink_is_backed_up
     test_managed_symlink_from_old_checkout_is_replaced
+    test_destination_inside_the_clone_is_left_alone
+    test_hard_link_to_source_is_replaced
     test_real_files_and_directories_are_backed_up_intact
+    test_backups_in_the_same_second_are_all_kept
     test_file_saved_after_backup_is_kept
     test_setup_dry_run_leaves_home_identical
     test_gitconfig_local_survives_a_rerun
+    test_gitconfig_local_copy_failure_is_reported
     test_user_hooks_moved_aside_are_named
     test_brew_outside_path_is_used_for_the_whole_run
     test_missing_jq_is_a_failure_for_ai

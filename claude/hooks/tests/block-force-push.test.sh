@@ -41,6 +41,15 @@ run() {
     check "$1" "$2" "$(verdict "$(bash_payload "$2")")"
 }
 
+# Show which bash is running the hook (suite is also launched under BASH=…).
+version_dir=$(mktemp -d)
+{
+    printf '%s\n' '#!/usr/bin/env bash' 'printf "hook BASH_VERSION=%s\n" "$BASH_VERSION" >&2'
+    tail -n +2 "$hook"
+} >"$version_dir/block-force-push.sh"
+printf '%s\n' "$("$bash_bin" "$version_dir/block-force-push.sh" </dev/null 2>&1)"
+rm -rf "$version_dir"
+
 run deny 'git push -f'
 run deny 'git push --force'
 run deny 'git push origin main --force'
@@ -147,6 +156,97 @@ run allow 'git push > -f'
 run allow 'git push origin main; test -f x'
 run allow 'sudo -u git push -f'
 run allow 'bash push.sh -f'
+run allow 'git push 2>&1 origin main'
+run allow 'git push >|log origin main'
+run allow $'cat <<EOF | sh\nhello\nEOF'
+run allow $'cat <<EOF | bash\necho hi\nEOF'
+
+# Heredoc force push fed to a shell — Guard rounds 1–9 (and |&).
+# pipe_amp is split so bash 3.2 / ShellCheck do not see a |& token.
+pipe_amp='|''&'
+for op in '|' "$pipe_amp"; do
+    run deny "cat <<EOF $op sh"$'\ngit push --force\nEOF'
+    run deny "cat <<'EOF' $op bash"$'\ngit push --force\nEOF'
+    run deny "cat <<-EOF $op sh"$'\n\tgit push --force\n\tEOF'
+    run deny "cat <<EOF $op /bin/sh"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op command sh"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op env bash"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op bash -s"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op if true; then sh; fi"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op if true; then if true; then :; fi; sh; fi"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op if true; then ( : ); sh; fi"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op while true; do sh; break; done"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op for x in a; do sh; done"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op until false; do sh; break; done"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op select x in a; do bash; break; done"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op case x in x) sh ;; esac"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op case x in (x) sh;; esac"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op case fi in fi|done|esac) sh;; esac"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op case x in x) :;; esac $op git push --force"$'\nhi\nEOF'
+    run deny "cat <<EOF $op while true; do :; break; done $op git push --force"$'\nhi\nEOF'
+    run deny "cat <<EOF $op if true; then :; fi $op git push --force"$'\nhi\nEOF'
+    run deny "cat <<EOF $op { :; } $op git push --force"$'\nhi\nEOF'
+    run deny "cat <<EOF $op ( : ) $op git push --force"$'\nhi\nEOF'
+    run deny "cat <<EOF $op if true; then 'fi'; sh; fi"$'\ngit push --force\nEOF'
+    run deny "cat <<EOF $op if true; then 'esac'; sh; fi"$'\ngit push --force\nEOF'
+    run deny "cat <<'EOF' $op select x in a; do bash; break; done"$'\n1\ngit push 2>&1 -f\nEOF'
+    run deny "cat <<EOF $op if true; then sh; fi"$'\necho ok; git push --force\nEOF'
+    run deny "cat <<EOF $op sh"$'\ntrue && git push -f\nEOF'
+    run deny "cat >f <<EOF $op bash"$'\ngit push --force\nEOF'
+done
+
+# Compound / function / coproc / time heredoc consumers (main denies these).
+run deny $'{ bash; } <<EOF\ngit push --force\nEOF'
+run deny $'f() { sh; } <<EOF\ngit push --force\nEOF'
+run deny $'function f { bash; } <<EOF\ngit push --force\nEOF'
+run deny $'( bash ) <<EOF\ngit push --force\nEOF'
+run deny $'while false; do bash; done <<EOF\ngit push --force\nEOF'
+run deny $'until false; do bash; done <<EOF\ngit push --force\nEOF'
+run deny $'for x in a; do bash; done <<EOF\ngit push --force\nEOF'
+run deny $'time -p bash <<EOF\ngit push --force\nEOF'
+run deny $'coproc bash <<EOF\ngit push --force\nEOF'
+run deny $'bash <<EOF; true\ngit push --force\nEOF'
+run deny $'bash <<EOF | cat\ngit push --force\nEOF'
+run deny $'bash <<EOF && echo done\ngit push --force\nEOF'
+run deny $'cat >f <<EOF && bash f\ngit push origin "+main"\nEOF'
+run deny $'cat >f <<EOF; sh f\ngit push --force\nEOF'
+run deny $'cat >f <<EOF || bash f\ngit push -f\nEOF'
+run deny $'cat <<EOF | sh\ngit push --force-with-lease\nEOF'
+run deny $'cat <<EOF | sh\ngit push --force-if-includes\nEOF'
+run deny $'cat <<EOF | sh\ngit push origin +main\nEOF'
+run deny $'cat <<EOF | sh\ngit push origin "+main"\nEOF'
+
+# Large heredoc bodies must stay well under the 10s hook timeout on bash 3.2.
+# Use --rawfile so a 512KB body never hits ARG_MAX.
+for kb in 32 128 512; do
+    body_file=$(mktemp)
+    {
+        printf 'cat <<EOF | sh\ngit push --force\n'
+        dd if=/dev/zero bs=1024 count="$kb" 2>/dev/null | tr '\0' x
+        printf '\nEOF\n'
+    } >"$body_file"
+    SECONDS=0
+    payload=$(jq -n --rawfile c "$body_file" '{tool_name:"Bash",tool_input:{command:$c}}')
+    got=$(verdict "$payload")
+    rm -f "$body_file"
+    [[ $SECONDS -lt 2 ]] || got="$got after ${SECONDS}s"
+    check deny "after ${kb}KB heredoc body (${SECONDS}s)" "$got"
+done
+
+# Many short lines (~90KB) instead of one huge line.
+short_file=$(mktemp)
+{
+    printf 'cat <<EOF | sh\ngit push --force\n'
+    # shellcheck disable=SC2034
+    for i in $(seq 1 3000); do printf 'line %s push note\n' "$i"; done
+    printf 'EOF\n'
+} >"$short_file"
+SECONDS=0
+payload=$(jq -n --rawfile c "$short_file" '{tool_name:"Bash",tool_input:{command:$c}}')
+got=$(verdict "$payload")
+rm -f "$short_file"
+[[ $SECONDS -lt 2 ]] || got="$got after ${SECONDS}s"
+check deny "after ~90KB of short lines (${SECONDS}s)" "$got"
 
 # The hook has 10 seconds before Claude Code gives up on it. This takes well
 # under one, and took forty when every character was read on its own.
