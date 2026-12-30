@@ -442,7 +442,7 @@ backup_config_file() {
     local file="$1"
     local rel="${2:-}"
     local backup_dir="${3:-}"
-    local kind suffix backup_path
+    local kind suffix backup_path base n=0
     BACKUP_PATH=""
 
     if [ -L "$file" ]; then
@@ -484,6 +484,14 @@ backup_config_file() {
     else
         backup_path="${file}.${suffix}_$(date +%F_%H-%M-%S)"
     fi
+
+    # The timestamp only has one-second resolution, and mv would replace an
+    # earlier backup of the same name. -L also catches dangling symlinks.
+    base=$backup_path
+    while [ -e "$backup_path" ] || [ -L "$backup_path" ]; do
+        n=$((n + 1))
+        backup_path="$base.$n"
+    done
 
     BACKUP_PATH=$backup_path
 
