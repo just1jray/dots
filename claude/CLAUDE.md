@@ -18,9 +18,7 @@
 **Virtual Environments (required):**
 - **Always use virtual environments** - Never run Python commands directly in the system environment
 - Create a venv if one doesn't exist: `python3 -m venv venv`
-- Activate before any Python operations: `source venv/bin/activate`
-- Install packages only within activated venv: `pip install <package>`
-- Deactivate when done: `deactivate`
+- Activation does not carry between shell commands, so call the venv directly: `venv/bin/python` to run, `venv/bin/pip install <package>` to install
 
 ### Shell / Environment
 
@@ -35,8 +33,4 @@
   - Execute packages: `bunx <package>` (instead of npx)
   - Run TypeScript directly: `bun <file.ts>`
 
-- **Node version management** - nvm is available for managing Node.js versions
-  - Check available versions: `nvm list`
-  - Use specific version: `nvm use <version>`
-  - Install new version: `nvm install <version>`
-  - Set default version: `nvm alias default <version>`
+- **Node version** - use the `node` already on PATH. nvm is not installed on every machine, so check for `~/.nvm` before using it
