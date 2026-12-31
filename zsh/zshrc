@@ -281,6 +281,5 @@ if [ -n "${REX_BIN_DIR:-}" ]; then
     export PATH="$REX_BIN_DIR:$PATH"
 fi
 
-
-# Added by Antigravity CLI installer
-export PATH="/Users/jesse/.local/bin:$PATH"
+# Add ~/.local/bin to PATH if it is missing
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
