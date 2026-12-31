@@ -39,7 +39,7 @@ Quick reference for what this setup adds or changes. For the tools themselves, s
 | `la` | `eza -la` | Long list (falls back to `ls -la`). |
 | `lt` | `eza --tree --level=2` | Tree view, 2 levels, respects `.gitignore` (eza only). |
 | `c` | `claude` | Claude Code CLI. |
-| `cls` | `clear` | Clear screen. |
+| `clear`, `cls` | `printf` escape codes | Clear the screen and keep scrollback. |
 | `path` | show `$PATH` entries | One per line. |
 | `myip` | `curl -s ifconfig.me` | External IP. |
 | `activate` | `source ./venv/bin/activate` | Python venv. |
