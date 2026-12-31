@@ -254,12 +254,6 @@ collect_links() {
             add_link "$rel" "$dest"
         fi
     done <<<"$table"
-
-    # No longer shipped. Listed so prune_stale_link removes the dangling links.
-    if profile_active "minimal"; then
-        add_link zsh/profile-macos "$HOME/.config/zsh/profile-macos"
-        add_link zsh/profile-linux "$HOME/.config/zsh/profile-linux"
-    fi
 }
 
 # ~/.claude/skills and commands are real directories of per-item symlinks.
