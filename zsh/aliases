@@ -1,6 +1,7 @@
 # shellcheck disable=SC2139,SC2154  # intentional expansion at definition time
 alias zfig="$EDITOR ~/.zshrc"
 alias zfresh="exec zsh"
+alias clear="clear -x"  # clear the screen but keep scrollback
 
 # Refresh all configurations (tmux first: exec replaces this shell)
 efresh() {
