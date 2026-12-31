@@ -42,13 +42,7 @@ run() {
 }
 
 # Show which bash is running the hook (suite is also launched under BASH=…).
-version_dir=$(mktemp -d)
-{
-    printf '%s\n' '#!/usr/bin/env bash' 'printf "hook BASH_VERSION=%s\n" "$BASH_VERSION" >&2'
-    tail -n +2 "$hook"
-} >"$version_dir/block-force-push.sh"
-printf '%s\n' "$("$bash_bin" "$version_dir/block-force-push.sh" </dev/null 2>&1)"
-rm -rf "$version_dir"
+printf 'hook BASH_VERSION=%s\n' "$("$bash_bin" -c 'printf %s "$BASH_VERSION"')"
 
 run deny 'git push -f'
 run deny 'git push --force'
