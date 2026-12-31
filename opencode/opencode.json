@@ -8,12 +8,13 @@
         "baseURL": "http://localhost:11434/v1"
       },
       "models": {
-        "llama3.2:3b": {
-          "name": "Llama3.2 3B",
+        "qwen3.5:9b": {
+          "name": "Qwen3.5 9B",
           "tools": true
         },
-        "qwen3:8b": {
-          "name": "qwen3:8b"
+        "gemma4:12b-mlx": {
+          "name": "Gemma 4 12B (MLX)",
+          "tools": true
         }
       }
     }
