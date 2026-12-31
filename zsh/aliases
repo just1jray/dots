@@ -1,6 +1,9 @@
 # shellcheck disable=SC2139,SC2154  # intentional expansion at definition time
 alias zfig="$EDITOR ~/.zshrc"
 alias zfresh="exec zsh"
+# Clear the screen but keep scrollback. macOS /usr/bin/clear (ncurses 5.7)
+# ignores -x and still wipes scrollback, so skip it and print the codes directly.
+clear() { printf '\033[H\033[2J'; }
 
 # Refresh all configurations (tmux first: exec replaces this shell)
 efresh() {
