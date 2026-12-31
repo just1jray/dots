@@ -2,7 +2,7 @@
 
 Date: 2026-12-24. Status: proposed. This is a plan only; nothing here is implemented.
 
-It follows `docs/specs/2026-12-23-hardening.md`, whose six pull requests have all landed. That work made setup and update safe. This plan is about making them hard to break again.
+It follows the finished 2026-12-23 hardening work (deferred leftovers in #96). That work made setup and update safe. This plan is about making them hard to break again.
 
 ## Summary
 
