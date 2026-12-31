@@ -419,12 +419,10 @@ install_tmux_plugins() {
 # Move an existing config out of the way before linking.
 # $2 is the repo-relative source: a symlink into a dots checkout at that path
 # is ours and is simply removed; any other symlink is backed up like a file.
-# $3 puts the backup in that directory instead of next to the original.
 # Sets BACKUP_PATH to the backup it made (or would make), else to nothing.
 backup_config_file() {
     local file="$1"
     local rel="${2:-}"
-    local backup_dir="${3:-}"
     local kind suffix backup_path base n=0
     BACKUP_PATH=""
 
@@ -462,11 +460,7 @@ backup_config_file() {
         return 0
     fi
 
-    if [ -n "$backup_dir" ]; then
-        backup_path="$backup_dir/$(basename "$file").${suffix}_$(date +%F_%H-%M-%S)"
-    else
-        backup_path="${file}.${suffix}_$(date +%F_%H-%M-%S)"
-    fi
+    backup_path="${file}.${suffix}_$(date +%F_%H-%M-%S)"
 
     # The timestamp only has one-second resolution, and mv would replace an
     # earlier backup of the same name. -L also catches dangling symlinks.
@@ -483,10 +477,6 @@ backup_config_file() {
         return 0
     fi
 
-    if [ -n "$backup_dir" ] && ! mkdir -p "$backup_dir"; then
-        log_error "Failed to create backup directory: $backup_dir"
-        return 1
-    fi
     if mv "$file" "$backup_path"; then
         log_success "Backed up $kind: $file → $backup_path"
     else
@@ -496,14 +486,13 @@ backup_config_file() {
 }
 
 # Symlink $1 to $2. $3 is the repo-relative source, $4 is "optional" when a
-# missing source is expected, $5 is passed on to backup_config_file.
-# A $2 that already resolves to $1 is left alone. Returns 1 on failure.
+# missing source is expected. A $2 that already resolves to $1 is left alone.
+# Returns 1 on failure.
 link_item() {
     local source_path="$1"
     local target_path="$2"
     local rel="$3"
     local kind="${4:-required}"
-    local backup_dir="${5:-}"
     local stray_link
 
     if [ ! -e "$source_path" ]; then
@@ -527,7 +516,7 @@ link_item() {
         return 0
     fi
 
-    if ! backup_config_file "$target_path" "$rel" "$backup_dir"; then
+    if ! backup_config_file "$target_path" "$rel"; then
         log_error "Backup failed for $target_path, skipping to prevent data loss"
         return 1
     fi

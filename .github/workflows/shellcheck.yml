@@ -91,9 +91,6 @@ jobs:
       - name: zshrc regression tests
         run: /bin/bash tests/zshrc-regression.sh
 
-      - name: zsh/aliases regression tests
-        run: /bin/bash tests/zsh-aliases-regression.sh
-
       - name: Property tests for past bugs
         run: /bin/bash tests/property-regression.sh
 

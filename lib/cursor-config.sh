@@ -67,12 +67,6 @@ merge_cursor_cli_config() {
         return 1
     fi
 
-    if [ ! -s "$merged" ]; then
-        log_error "Cursor CLI config merge produced no output; leaving $target_file unchanged"
-        rm -f "$merged"
-        return 1
-    fi
-
     if [ -e "$target_file" ] && cmp -s "$target_file" "$merged"; then
         rm -f "$merged"
         log_info "Cursor CLI preferences already up to date in $target_file"

@@ -42,13 +42,7 @@ run() {
 }
 
 # Show which bash is running the hook (suite is also launched under BASH=…).
-version_dir=$(mktemp -d)
-{
-    printf '%s\n' '#!/usr/bin/env bash' 'printf "hook BASH_VERSION=%s\n" "$BASH_VERSION" >&2'
-    tail -n +2 "$hook"
-} >"$version_dir/block-force-push.sh"
-printf '%s\n' "$("$bash_bin" "$version_dir/block-force-push.sh" </dev/null 2>&1)"
-rm -rf "$version_dir"
+printf 'hook BASH_VERSION=%s\n' "$("$bash_bin" -c 'printf %s "$BASH_VERSION"')"
 
 run deny 'git push -f'
 run deny 'git push --force'
@@ -281,9 +275,11 @@ done
 check allow 'non-Bash tool' "$(verdict '{"tool_name":"Edit","tool_input":{"file_path":"x"}}')"
 check allow 'empty command' "$(verdict '{"tool_name":"Bash","tool_input":{}}')"
 
-# Fail-closed paths: invalid JSON, and jq missing from PATH.
+# Fail-closed paths: invalid JSON, cut-off payloads, and jq missing from PATH.
 check deny 'invalid JSON with force push' "$(verdict '{not json git push -f')"
 check allow 'invalid JSON without push' "$(verdict '{not json ls -la')"
+force_payload=$(bash_payload 'git push -f')
+check deny 'cut-off JSON with force push' "$(verdict "${force_payload:0:$((${#force_payload} - 2))}")"
 
 nojq=$(mktemp -d)
 trap 'rm -rf "$nojq"' EXIT
