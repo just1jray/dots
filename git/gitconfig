@@ -25,6 +25,7 @@
 
 [fetch]
     prune = true
+	uriprotocols = https
 
 [column]
     ui = auto
