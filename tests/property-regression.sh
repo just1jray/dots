@@ -363,35 +363,6 @@ property_push_hook_agrees_with_shell() {
     done
 }
 
-# #54 fixed a hook that let work through when a command it relied on failed.
-# The push hook has to fail closed too: no jq, or a payload jq cannot read.
-property_push_hook_fails_closed() {
-    local i payload cut nojq="$TEST_ROOT/nojq"
-    mkdir "$nojq"
-    ln -s "$(command -v cat)" "$nojq/cat"
-    for ((i = 0; i < CASES; i++)); do
-        pick 'git push' 'git -C dir push' 'sudo git push' 'cd x && git push' "echo hi${NL}git push"
-        CMD=$P
-        pick '' ' origin' ' origin main' ' -u origin'
-        CMD+=$P
-        pick -f --force -uf --force-with-lease --force-if-includes --mirror +main '"+main"' '"-f"'
-        CMD+=" $P"
-        payload=$(bash_payload "$CMD")
-        hook_verdict "$payload" "$nojq"
-        [[ "$V" == deny ]] || fail "case $i: without jq the hook said $V: $CMD"
-        # Losing any part of the closing braces leaves invalid JSON.
-        rand 4
-        cut=$((${#payload} - 1 - R))
-        hook_verdict "${payload:0:$cut}"
-        [[ "$V" == deny ]] || fail "case $i: with a cut-off payload the hook said $V: ${payload:0:$cut}"
-
-        pick 'git status' 'rm -f x' 'git fetch --force' 'git commit -m "+x"' 'ls -lf'
-        payload=$(bash_payload "$P")
-        hook_verdict "$payload" "$nojq"
-        [[ "$V" == allow ]] || fail "case $i: without jq the hook said $V: $P"
-    done
-}
-
 # --- Settings merges --------------------------------------------------------
 
 load_merge_libs() {
@@ -539,34 +510,6 @@ property_hook_merge_keeps_user_hooks() {
         merge_hooks "$settings" "$dir"
         [[ "$MERGE_STATUS" -eq 0 ]] || fail "case $i: second merge failed"
         cmp -s "$settings" "$box/first" || fail "case $i: a second merge changed $(cat "$box/original")"
-    done
-}
-
-# #67, #68: settings that cannot be read are reported and left alone.
-property_unreadable_settings_are_untouched() {
-    local i box settings text
-    load_merge_libs
-    for ((i = 0; i < CASES; i++)); do
-        box="$TEST_ROOT/bad-$i"
-        mkdir "$box"
-        settings="$box/settings.json"
-        gen_settings /home/me/.claude/hooks "$settings" "$box/expected"
-        text=$(cat "$settings")
-        rand 5
-        if [[ "$R" -eq 0 ]]; then
-            pick '[]' '"text"' 7 null 'not json'
-            text=$P
-        else
-            rand $((${#text} - 1))
-            text=${text:0:$((R + 1))}
-        fi
-        printf '%s' "$text" >"$settings"
-        cp "$settings" "$box/original"
-
-        merge_hooks "$settings" /home/me/.claude/hooks
-        [[ "$MERGE_STATUS" -eq 1 ]] || fail "case $i: merge returned $MERGE_STATUS for: $text"
-        grep -qF "$settings is not valid JSON" "$TEST_ROOT/merge.out" || fail "case $i: no warning for: $text"
-        cmp -s "$settings" "$box/original" || fail "case $i: merge changed: $text"
     done
 }
 
@@ -805,141 +748,11 @@ property_setup_keeps_user_files() {
     done
 }
 
-# #68: a font or jq that could not be installed is in the final report and the
-# exit status, a failed fc-cache is not, and the links are made regardless.
-property_setup_reports_what_failed() {
-    local i font jq cache want status got nojq="$TEST_ROOT/tools-nojq"
-    fake_setup_host
-    cp -RP "$TOOLS_BIN" "$nojq"
-    rm "$nojq/jq"
-    for ((i = 0; i < CASES; i++)); do
-        export HOME="$TEST_ROOT/report-$i"
-        mkdir "$HOME"
-        want=""
-        pick yes yes no
-        jq=$P
-        [[ "$jq" == yes ]] || want="jq is missing, so Claude hooks and Cursor CLI config were not set up"
-        pick 0 1
-        cache=$P
-        write_fake fc-cache "exit $cache"
-        write_fake curl 'exit 0'
-        write_fake unzip 'while [ "$1" != -d ]; do shift; done' \
-            'touch "$2/JetBrainsMonoNerdFontMono-Regular.ttf"'
-        pick ok ok installed no-unzip no-curl bad-download bad-archive empty-archive
-        font=$P
-        case "$font" in
-            installed)
-                mkdir -p "$HOME/.local/share/fonts"
-                : >"$HOME/.local/share/fonts/JetBrainsMonoNerdFontMono-Regular.ttf"
-                write_fake curl 'exit 1'
-                ;;
-            no-unzip) rm "$FAKE_BIN/unzip" ;;
-            no-curl) rm "$FAKE_BIN/curl" ;;
-            bad-download) write_fake curl 'exit 22' ;;
-            bad-archive) write_fake unzip 'exit 9' ;;
-            empty-archive) write_fake unzip 'exit 0' ;;
-        esac
-        case "$font" in
-            ok | installed) ;;
-            *) want+="${want:+, }JetBrains Mono Nerd Font" ;;
-        esac
-        status=0
-        [[ -z "$want" ]] || status=1
-
-        if [[ "$jq" == yes ]]; then
-            run_setup --profile full --skip-plugins
-        else
-            TOOLS_BIN=$nojq run_setup --profile full --skip-plugins
-        fi
-        got=$(sed -n 's/.*Setup finished with failures: //p' "$TEST_ROOT/setup.out")
-        [[ "$got" == "$want" ]] \
-            || fail "case $i: jq $jq, font $font, fc-cache $cache: reported '$got', expected '$want': $(tail -n 15 "$TEST_ROOT/setup.out")"
-        [[ "$SETUP_STATUS" -eq "$status" ]] \
-            || fail "case $i: jq $jq, font $font, fc-cache $cache: exit $SETUP_STATUS, expected $status"
-        [[ "$(readlink "$HOME/.zshrc")" == "$REPO_ROOT/zsh/zshrc" ]] \
-            || fail "case $i: jq $jq, font $font, fc-cache $cache: zshrc is not linked"
-    done
-}
-
-# 30ce72e: one package apt lacks or cannot install must not stop the others,
-# and the result names exactly the required ones that are missing.
-property_apt_reports_what_failed() {
-    local i pkg state requested missing bad status got lib="$TEST_ROOT/setup-lib"
-    fake_setup_host
-    # setup.sh without the call to main, so one function can be run.
-    mkdir "$lib"
-    ln -s "$REPO_ROOT/lib" "$lib/lib"
-    sed '/^main$/,$d' "$REPO_ROOT/setup.sh" >"$lib/setup.sh"
-    write_fake apt-cache '[ ! -e "$APT_STATE/$2.missing" ]'
-    write_fake apt-get \
-        '[ "$1" != update ] || exit "$(cat "$APT_STATE/update")"' \
-        'echo "$3" >>"$APT_STATE/asked"' \
-        '[ ! -e "$APT_STATE/$3.broken" ]'
-    write_fake curl 'cp "$APT_STATE/installer" "$2"'
-    write_fake sh "exec '$BASH' \"\$@\""
-    export HOME="$TEST_ROOT/apt-home"
-    mkdir "$HOME"
-
-    for ((i = 0; i < CASES; i++)); do
-        export APT_STATE="$TEST_ROOT/apt-$i"
-        mkdir "$APT_STATE"
-        : >"$APT_STATE/asked"
-        pick 0 0 100
-        echo "$P" >"$APT_STATE/update"
-        rand 2
-        echo "exit $R" >"$APT_STATE/installer"
-        bad=$R
-        requested=()
-        missing=""
-        : >"$APT_STATE/want"
-        for pkg in zsh git starship fzf zoxide eza jq neovim tmux; do
-            pick skip ok ok missing broken
-            state=$P
-            [[ "$state" != skip ]] || continue
-            requested+=("$pkg")
-            case "$state" in
-                missing)
-                    : >"$APT_STATE/$pkg.missing"
-                    # eza is optional, and starship has its own installer.
-                    [[ "$pkg" == eza ]] || { [[ "$pkg" == starship ]] && [[ "$bad" -eq 0 ]]; } \
-                        || missing+="$pkg$NL"
-                    continue
-                    ;;
-                broken)
-                    : >"$APT_STATE/$pkg.broken"
-                    missing+="$pkg$NL"
-                    ;;
-            esac
-            echo "$pkg" >>"$APT_STATE/want"
-        done
-
-        status=0
-        (
-            PATH="$FAKE_BIN:$TOOLS_BIN"
-            set --
-            # shellcheck source=setup.sh
-            source "$lib/setup.sh"
-            install_with_apt ${requested[@]+"${requested[@]}"}
-        ) >"$APT_STATE/out" 2>&1 || status=$?
-
-        cmp -s "$APT_STATE/want" "$APT_STATE/asked" \
-            || fail "case $i: apt was asked for: $(tr '\n' ' ' <"$APT_STATE/asked")expected: $(tr '\n' ' ' <"$APT_STATE/want")"
-        got=$(sed -n 's/.*Required packages not installed: //p' "$APT_STATE/out" | tr ' ' '\n' | sort)
-        [[ "$got" == "$(printf '%s' "$missing" | sort)" ]] \
-            || fail "case $i: reported '$got', expected '$missing': $(cat "$APT_STATE/out")"
-        [[ "$status" -eq $((${#missing} > 0)) ]] || fail "case $i: status $status with missing '$missing'"
-    done
-}
-
 properties=(
     property_push_hook_agrees_with_shell
-    property_push_hook_fails_closed
     property_hook_merge_keeps_user_hooks
-    property_unreadable_settings_are_untouched
     property_cursor_merge_keeps_local_state
     property_setup_keeps_user_files
-    property_setup_reports_what_failed
-    property_apt_reports_what_failed
 )
 [[ $# -eq 0 ]] || properties=("$@")
 

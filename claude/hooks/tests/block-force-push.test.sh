@@ -281,9 +281,11 @@ done
 check allow 'non-Bash tool' "$(verdict '{"tool_name":"Edit","tool_input":{"file_path":"x"}}')"
 check allow 'empty command' "$(verdict '{"tool_name":"Bash","tool_input":{}}')"
 
-# Fail-closed paths: invalid JSON, and jq missing from PATH.
+# Fail-closed paths: invalid JSON, cut-off payloads, and jq missing from PATH.
 check deny 'invalid JSON with force push' "$(verdict '{not json git push -f')"
 check allow 'invalid JSON without push' "$(verdict '{not json ls -la')"
+force_payload=$(bash_payload 'git push -f')
+check deny 'cut-off JSON with force push' "$(verdict "${force_payload:0:$((${#force_payload} - 2))}")"
 
 nojq=$(mktemp -d)
 trap 'rm -rf "$nojq"' EXIT

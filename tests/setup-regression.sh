@@ -226,6 +226,8 @@ test_partial_apt_failure_returns_nonzero() {
         "independent packages should still install"
     assert_contains "apt-get install -y starship" "$TOOL_LOG" \
         "the failed package should be attempted"
+    assert_contains "Required packages not installed: starship" "$OUTPUT" \
+        "install_with_apt should name the failed package"
     assert_contains "Required package installation failed" "$OUTPUT" \
         "final failure summary should be explicit"
     assert_not_contains "Setup completed successfully!" "$OUTPUT" \
@@ -1374,6 +1376,23 @@ test_font_failures_are_reported_but_not_fatal() {
     assert_eq "0" "$SETUP_STATUS" "a failed fc-cache is only a warning"
     assert_contains "Could not refresh the font cache" "$OUTPUT" "the failed fc-cache should be reported"
     [ -L "$HOME/.zshrc" ] || fail "linking should still run after a failed fc-cache"
+
+    new_case font-no-curl
+    rm -f "$FAKE_BIN/curl"
+    # wget is not on the fake PATH either, so download has no tool.
+    run_setup --profile full --skip-plugins
+    assert_eq "1" "$SETUP_STATUS" "missing curl and wget should be reported"
+    assert_contains "Setup finished with failures: JetBrains Mono Nerd Font" "$OUTPUT" \
+        "the final summary should name the font when no downloader exists"
+    [ -L "$HOME/.zshrc" ] || fail "linking should still run after a missing downloader"
+
+    new_case font-empty-archive
+    write_fake unzip 'exit 0'
+    run_setup --profile full --skip-plugins
+    assert_eq "1" "$SETUP_STATUS" "an empty font archive should be reported"
+    assert_contains "Setup finished with failures: JetBrains Mono Nerd Font" "$OUTPUT" \
+        "the final summary should name the font when the archive has no files"
+    [ -L "$HOME/.zshrc" ] || fail "linking should still run after an empty archive"
 }
 
 # $TOOLS_BIN without jq, for the cases where the host has none.
