@@ -1,3 +1,1 @@
 - Do not commit on `main`.
-- Open a pull request for every change.
-- Stage only the files for the change.
