@@ -7,6 +7,7 @@
 #   - every script parses, and lib/dots-root.sh, shared with zsh, parses there too
 #   - tmux/tmux.conf guards optional Catppuccin loading and loads cleanly
 #     without Catppuccin installed (and runs it when present)
+#   - tracked theme files stay on Catppuccin Mocha
 #
 # Run: bash tests/check-invariants.sh
 set -euo pipefail
@@ -43,6 +44,16 @@ has_strict_mode() {
 # Prints the lines that need bash 4, leaving out comments.
 bash4_lines() {
     awk '!/^[[:space:]]*#/ { print NR ": " $0 }' "$1" | grep -E "$BASH4_PATTERNS" || true
+}
+
+# Prints nothing when $1 contains the fixed string $2.
+missing_fixed() {
+    local file="$1" needle="$2"
+    if [ ! -f "$file" ]; then
+        printf 'missing file\n'
+        return 0
+    fi
+    grep -Fq -- "$needle" "$file" || printf 'missing %s\n' "$needle"
 }
 
 has_unguarded_catppuccin_run() {
@@ -149,6 +160,26 @@ lint_repo() {
     fi
 
     check_tmux_conf
+    check_mocha_pins
+}
+
+# Each pin is a tracked setting. The error names the replacement text.
+check_mocha_pins() {
+    local rel needle found
+    while IFS='|' read -r rel needle; do
+        [ -n "$rel" ] || continue
+        found=$(missing_fixed "$ROOT/$rel" "$needle")
+        [ -z "$found" ] || note "$rel: $found. Restore Catppuccin Mocha with: $needle"
+    done <<'EOF'
+starship/starship.toml|palette = 'catppuccin_mocha'
+ghostty/config|theme = "Catppuccin Mocha"
+btop/btop.conf|color_theme = "catppuccin_mocha"
+nvim/lua/chadrc.lua|theme = "catppuccin"
+zsh/zshrc|vivid generate catppuccin-mocha
+zsh/zshrc|bg:#1e1e2e
+git/gitconfig|features = catppuccin-mocha
+tmux/tmux.conf|set -g @catppuccin_flavor "mocha"
+EOF
 }
 
 # A checker that finds nothing looks the same as a clean repo, so try each
@@ -218,6 +249,15 @@ EOF
         >"$tmp/tmux-good.conf"
     ! has_unguarded_catppuccin_run "$tmp/tmux-good.conf" \
         || note "self-test: guarded catppuccin run was rejected"
+
+    printf '%s\n' 'palette = '\''catppuccin_mocha'\''' >"$tmp/theme-good"
+    [ -z "$(missing_fixed "$tmp/theme-good" "palette = 'catppuccin_mocha'")" ] \
+        || note "self-test: a Mocha pin was rejected"
+    printf '%s\n' 'palette = '\''catppuccin_latte'\''' >"$tmp/theme-bad"
+    [ -n "$(missing_fixed "$tmp/theme-bad" "palette = 'catppuccin_mocha'")" ] \
+        || note "self-test: a non-Mocha palette was accepted"
+    [ -n "$(missing_fixed "$tmp/missing-theme" "palette = 'catppuccin_mocha'")" ] \
+        || note "self-test: a missing theme file was accepted"
 
     rm -rf "$tmp"
 }

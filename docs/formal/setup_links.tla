@@ -1,8 +1,7 @@
 ---------------------------- MODULE setup_links ----------------------------
 (* The part of setup.sh that moves a user's config aside and links the clone's
    copy in its place, across interrupted and repeated runs.
-   check_setup_links.py has the same rules. Lines and findings are in
-   ../statecharts.md. *)
+   check_setup_links.py has the same rules. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
